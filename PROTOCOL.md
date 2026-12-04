@@ -1,5 +1,14 @@
 # 明唐BMS BLE 通信协议（逆向文档）
 
+> ⚠️ **重要勘误（2026-12-04）**：下文是基于 APK 静态分析的早期推断，其中 「E1=设备信息 / E2=实时数据」「主服务 fa00」等判断**已被真机实证推翻**。
+> 请以 [`PROTOCOL_B321_实证完整版.md`](PROTOCOL_B321_实证完整版.md) 为准（厂家 App 反编译 + nRF/HCI 抓包实证）：
+> - **设备不主动推数据**：连上后必须写 ASCII 命令 `stateread`，设备才回 E1 帧；6 秒周期重写刷新。
+> - **E1(stateread)=实时数据**（电压/电流/SOC/温度/各串电压），**E2(settingread)=保护阈值参数**（早期搞反了）。
+> - 数据走 Notification(0x1B)，帧尾 `[END]`；TLV 为 `[00][Tag][Len][Value]` 大端，每字段前有 `0x00` 前导。
+> - 换算：总电压/100→V，电流/1000→A，温度/100→℃，容量/1000→Ah，SOC 直接为 %。
+> - 数据特征按属性动态识别（HCI 实测 handle 0x000E，UUID 随设备变，不要写死）。
+> 当前 `BLEManager.swift` 已按实证协议重写。下文仅保留作 APK 静态分析存档。
+
 > 来源：逆向 `明唐BMS 1.3.0 免登录版.apk`，包名 `com.example.mingtangbms`
 > 逆向方式：解包 APK → dex 静态分析（androguard）→ 交叉引用定位 BLE 代码
 > 核心类：`com.example.mingtangbms.fragment.FragmentBt`、`bt/BluetoothChatService`
