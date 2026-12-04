@@ -390,8 +390,3 @@ struct TowerData {
         return cellMaxmV > 0 ? cellMaxmV - cellMinmV : 0
     }
 }
-
-// MARK: - Data HEX (TowerBLEManager 内用到)
-private extension Data {
-    var upperHexString: String { map { String(format: "%02X", $0) }.joined() }
-}
