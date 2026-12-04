@@ -10,7 +10,9 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # macos-14 比 macos-latest 排队短，避免高峰期 15 分钟排队超时被取消
+    runs-on: macos-14
+    timeout-minutes: 30
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
