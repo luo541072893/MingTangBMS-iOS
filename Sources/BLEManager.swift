@@ -29,6 +29,16 @@ final class BLEManager: NSObject, ObservableObject {
     @Published private(set) var receivedFrames: [String] = []
     @Published private(set) var lastError: String?
 
+    // MARK: - 诊断信息 (定位"读取不到数据")
+    /// 每次通知收到的原始 HEX 分片(未经分帧), 即使没凑齐 [END] 也记录
+    @Published private(set) var rawChunks: [String] = []
+    /// 发现的服务/特征/订阅过程日志
+    @Published private(set) var diagnosticLog: [String] = []
+    /// 当前未完成帧的累积缓冲(实时)
+    var pendingBuffer: String { hexBuffer }
+    /// 通知订阅是否已开启
+    @Published private(set) var notifySubscribed = false
+
     // MARK: - 内部
     private var central: CBCentralManager!
     /// 累积缓冲区: 与安卓版一致, 收到数据转大写HEX后追加, 遇 [END] 切帧
@@ -105,6 +115,10 @@ final class BLEManager: NSObject, ObservableObject {
         hexBuffer = ""
         connectionState = .disconnected
         connectedDevice = nil
+        notifySubscribed = false
+        rawChunks = []
+        receivedFrames = []
+        diagnosticLog = []
     }
 
     // MARK: - 发送指令
@@ -149,8 +163,16 @@ final class BLEManager: NSObject, ObservableObject {
     /// 将收到的字节转成大写 HEX 并累积, 遇到 [END] 标志切出一帧
     /// 与安卓 onCharacteristicChanged -> HexUtil.byte2HexStr -> endsWith("5B454E445D") 逻辑一致
     private func ingest(data: Data) {
-        hexBuffer += data.upperHexString
-        guard let range = hexBuffer.range(of: Self.frameEndHex) else { return }
+        let hex = data.upperHexString
+        // 记录每一次通知的原始分片(关键诊断: 判断是否真的收到推送)
+        rawChunks.append(hex)
+        if rawChunks.count > 100 { rawChunks.removeFirst() }
+
+        hexBuffer += hex
+        guard let range = hexBuffer.range(of: Self.frameEndHex) else {
+            print("[BMS][分片] \(hex) (累积 \(hexBuffer.count) 字符, 未凑齐 [END])")
+            return
+        }
 
         // 取出从开头到结束标志(含)的一帧
         let frame = String(hexBuffer[..<range.upperBound])
@@ -205,6 +227,17 @@ extension BLEManager: CBCentralManagerDelegate {
         return NSPredicate(format: "SELF MATCHES %@", pattern).evaluate(with: name)
     }
 
+    /// 特征属性描述(诊断用)
+    nonisolated static func propDesc(_ p: CBCharacteristicProperties) -> String {
+        var parts: [String] = []
+        if p.contains(.read) { parts.append("read") }
+        if p.contains(.write) { parts.append("write") }
+        if p.contains(.writeWithoutResponse) { parts.append("writeNoRsp") }
+        if p.contains(.notify) { parts.append("notify") }
+        if p.contains(.indicate) { parts.append("indicate") }
+        return parts.isEmpty ? "无" : parts.joined(separator: ",")
+    }
+
     nonisolated func centralManager(_ central: CBCentralManager,
                                     didConnect peripheral: CBPeripheral) {
         Task { @MainActor in
@@ -239,13 +272,16 @@ extension BLEManager: CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral,
                                 didDiscoverServices error: Error?) {
         Task { @MainActor in
-            guard let services = peripheral.services else {
-                self.lastError = "发现服务失败: \(error?.localizedDescription ?? "")"
+            guard let services = peripheral.services, !services.isEmpty else {
+                self.lastError = "发现服务失败或服务为空: \(error?.localizedDescription ?? "")"
+                self.diagnosticLog.append("❌ 未发现任何服务: \(error?.localizedDescription ?? "无错误但服务为空")")
                 return
             }
+            self.diagnosticLog.append("✅ 发现 \(services.count) 个服务")
             // 对每个服务发现其特征 —— 与安卓 initServiceAndCharacter 一致,
             // 按特征属性(property)判定 read/write/notify/indicate
             for service in services {
+                self.diagnosticLog.append("  服务 UUID: \(service.uuid.uuidString)")
                 peripheral.discoverCharacteristics(nil, for: service)
             }
         }
@@ -256,7 +292,10 @@ extension BLEManager: CBPeripheralDelegate {
                                 error: Error?) {
         Task { @MainActor in
             guard let chars = service.characteristics else { return }
+            self.diagnosticLog.append("  服务 \(service.uuid.uuidString) 发现 \(chars.count) 个特征")
             for char in chars {
+                let props = Self.propDesc(char.properties)
+                self.diagnosticLog.append("    特征 \(char.uuid.uuidString) [\(props)]")
                 // 写特征: 支持 write (带响应) 或 writeWithoutResponse
                 if char.properties.contains(.write) || char.properties.contains(.writeWithoutResponse) {
                     self.writeCharacteristic = char
@@ -265,21 +304,13 @@ extension BLEManager: CBPeripheralDelegate {
                 if char.properties.contains(.read) {
                     self.readCharacteristic = char
                 }
-                // 通知特征
-                if char.properties.contains(.notify) {
+                // 通知特征 —— 订阅所有支持 notify/indicate 的特征(与安卓遍历一致)
+                if char.properties.contains(.notify) || char.properties.contains(.indicate) {
                     self.notifyCharacteristic = char
                     peripheral.setNotifyValue(true, for: char)
+                    self.notifySubscribed = true
+                    self.diagnosticLog.append("      → 已订阅通知")
                 }
-                // 指示特征
-                if char.properties.contains(.indicate) {
-                    self.indicateCharacteristic = char
-                    peripheral.setNotifyValue(true, for: char)
-                }
-            }
-            // 安卓版 onServicesDiscovered 中对 2A18 单独订阅, 这里若找到也订阅
-            if let notify = chars.first(where: { $0.uuid == Self.notifyCharacteristicUUID }) {
-                self.notifyCharacteristic = notify
-                peripheral.setNotifyValue(true, for: notify)
             }
             self.connectionState = .ready
         }
@@ -299,6 +330,19 @@ extension BLEManager: CBPeripheralDelegate {
                                 error: Error?) {
         Task { @MainActor in
             if let e = error { self.lastError = "写入失败: \(e.localizedDescription)" }
+        }
+    }
+
+    /// 订阅状态确认(诊断: 确认 iOS 是否真的开启了通知)
+    nonisolated func peripheral(_ peripheral: CBPeripheral,
+                                didUpdateNotificationStateFor characteristic: CBCharacteristic,
+                                error: Error?) {
+        Task { @MainActor in
+            if let e = error {
+                self.diagnosticLog.append("⚠️ 订阅 \(characteristic.uuid.uuidString) 失败: \(e.localizedDescription)")
+            } else {
+                self.diagnosticLog.append("📢 \(characteristic.uuid.uuidString) 通知状态: \(characteristic.isNotifying ? "已开启" : "未开启")")
+            }
         }
     }
 }

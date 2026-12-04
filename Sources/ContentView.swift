@@ -126,6 +126,7 @@ struct BMSDetailView: View {
     @EnvironmentObject var ble: BLEManager
     @State private var command = ""
     @State private var showRawData = false
+    @State private var showDiagnostics = true
 
     var body: some View {
         VStack(spacing: 12) {
@@ -145,6 +146,40 @@ struct BMSDetailView: View {
                 }
                 .frame(maxHeight: 160)
             }
+            .padding(.horizontal)
+
+            // ===== 诊断区 (定位"读取不到数据") =====
+            DisclosureGroup("🔧 连接诊断", isExpanded: $showDiagnostics) {
+                VStack(alignment: .leading, spacing: 6) {
+                    diagRow("连接状态", ble.connectionState.rawValue)
+                    diagRow("通知订阅", ble.notifySubscribed ? "✅ 已开启" : "❌ 未开启")
+                    diagRow("收到分片数", "\(ble.rawChunks.count)")
+                    diagRow("完成帧数", "\(ble.receivedFrames.count)")
+                    diagRow("当前缓冲", ble.pendingBuffer.isEmpty ? "(空)" : "\(ble.pendingBuffer.count) 字符: \(ble.pendingBuffer)")
+
+                    if let err = ble.lastError {
+                        Text("错误: \(err)").font(.caption).foregroundColor(.red)
+                    }
+
+                    Text("服务/特征发现过程:").font(.caption.bold()).padding(.top, 4)
+                    ForEach(ble.diagnosticLog, id: \.self) { line in
+                        Text(line).font(.system(.caption2, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+
+                    Text("最近收到的原始字节分片:").font(.caption.bold()).padding(.top, 4)
+                    ForEach(Array(ble.rawChunks.suffix(8).enumerated()), id: \.offset) { _, chunk in
+                        Text(chunk).font(.system(.caption2, design: .monospaced))
+                            .textSelection(.enabled)
+                            .foregroundColor(.blue)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(Color(uiColor: .secondarySystemBackground).opacity(0.6))
+                .cornerRadius(8)
+            }
+            .font(.caption)
             .padding(.horizontal)
 
             // 指令发送区
@@ -181,6 +216,15 @@ struct BMSDetailView: View {
     private func isHex(_ s: String) -> Bool {
         guard s.count % 2 == 0, !s.isEmpty else { return false }
         return s.allSatisfy { $0.isHexDigit }
+    }
+
+    private func diagRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top) {
+            Text(label).foregroundColor(.secondary).frame(width: 76, alignment: .leading)
+            Text(value).textSelection(.enabled)
+            Spacer()
+        }
+        .font(.caption)
     }
 }
 
