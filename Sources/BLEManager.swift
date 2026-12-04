@@ -49,6 +49,12 @@ final class BLEManager: NSObject, ObservableObject {
     private var refreshTimer: Timer?
     /// 命令是否已发出
     private var commandSent = false
+    /// 是否为用户主动断开（主动断开不自动重连）
+    private var userInitiatedDisconnect = false
+    /// 断线后自动重连尝试次数
+    private var reconnectAttempts = 0
+    /// 命令循环是否已初始化（避免每个服务发现回调重复写命令）
+    private var commandsInitialized = false
 
     enum ConnectionState: String {
         case disconnected = "未连接"
@@ -102,6 +108,7 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     private func doConnect(_ peripheral: CBPeripheral) {
+        userInitiatedDisconnect = false
         connectionState = .connecting
         commandSent = false
         connectedDevice = BMSDevice(
@@ -120,6 +127,8 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     func disconnect() {
+        userInitiatedDisconnect = true
+        reconnectAttempts = 0
         stopRefreshTimer()
         if let p = currentPeripheral { central.cancelPeripheralConnection(p) }
         resetConnection()
@@ -130,6 +139,7 @@ final class BLEManager: NSObject, ObservableObject {
         notifySubscribed = false
         byteBuffer = []
         commandSent = false
+        commandsInitialized = false
     }
 
     private func resetConnection() {
@@ -168,7 +178,7 @@ final class BLEManager: NSObject, ObservableObject {
         peripheral.writeValue(data, for: char, type: type)
         lastCommand = command
         commandSent = true
-        appendLog("→ 写命令: \(command)")
+        appendLog("→ 写命令: \(command) → 特征 \(char.uuid.uuidString) (\(type == .withResponse ? "withResponse" : "noRsp"))")
     }
 
     func sendCommand(_ command: String) {
@@ -195,10 +205,17 @@ final class BLEManager: NSObject, ObservableObject {
     /// 订阅成功后发送首条命令并启动周期刷新
     private func onReadyToCommand() {
         guard connectionState != .disconnected else { return }
+        guard let writeChar = writeCharacteristic else {
+            appendLog("⚠️ 未找到数据通道(可写+可通知特征)，不发命令")
+            return
+        }
+        guard !commandsInitialized else { return }  // 两个服务各回调一次，只初始化一次
+        commandsInitialized = true
         connectionState = .ready
+        appendLog("📡 命令通道: \(writeChar.uuid.uuidString)")
         // 延迟一点确保 CCCD 订阅完成
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 200_000_000)
+            try? await Task.sleep(nanoseconds: 300_000_000)
             self.requestStateData()
             self.startRefreshTimer()
         }
@@ -308,6 +325,7 @@ extension BLEManager: CBCentralManagerDelegate {
     nonisolated func centralManager(_ central: CBCentralManager,
                                     didConnect peripheral: CBPeripheral) {
         Task { @MainActor in
+            self.reconnectAttempts = 0  // 连接成功，重置重连计数
             self.appendLog("🔗 已连接, 发现服务…")
             self.connectionState = .discovering
             peripheral.delegate = self
@@ -334,6 +352,19 @@ extension BLEManager: CBCentralManagerDelegate {
                 self.connectionState = .disconnected
                 self.appendLog("连接断开: \(error?.localizedDescription ?? "正常")")
             }
+            // 非用户主动断开 → 自动重连（设备偶发超时，重连后数据通道会重建）
+            guard !self.userInitiatedDisconnect else { return }
+            guard self.reconnectAttempts < 8 else {
+                self.appendLog("⏹ 已达最大重连次数，停止自动重连")
+                return
+            }
+            self.reconnectAttempts += 1
+            let delay = min(1.0 + Double(self.reconnectAttempts) * 0.5, 4.0)
+            self.appendLog("🔄 \(String(format: "%.1f", delay))秒后自动重连 (第 \(self.reconnectAttempts) 次)")
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !self.userInitiatedDisconnect, self.connectionState == .disconnected else { return }
+            self.appendLog("🔄 正在重连…")
+            self.central.connect(peripheral, options: nil)
         }
     }
 }
@@ -364,14 +395,20 @@ extension BLEManager: CBPeripheralDelegate {
             for char in chars {
                 let props = Self.propDesc(char.properties)
                 self.appendLog("    特征 \(char.uuid.uuidString) [\(props)]")
-                // 数据特征：可写（非 CCCD）→ 记录为写通道
-                if char.properties.contains(.write) || char.properties.contains(.writeWithoutResponse) {
-                    if char.uuid != CBUUID(string: "2902") {
+                let notifiable = char.properties.contains(.notify) || char.properties.contains(.indicate)
+                let writable = char.properties.contains(.write) || char.properties.contains(.writeWithoutResponse)
+                // ★ 数据/命令通道 = 同时【可写 + 可通知/指示】的特征（实证 2A19）。
+                //   2B12 只有 writeNoRsp、无 notify，是 OTA 通道，命令写过去设备不会回。
+                //   协议：命令写它，回包也来自它 —— 必须选同一个特征。
+                if writable && notifiable && char.uuid != CBUUID(string: "2902") {
+                    // 优先选 Battery Service 的 2A19；否则取第一个符合的
+                    if self.writeCharacteristic == nil || char.uuid.uuidString.uppercased() == "2A19" {
                         self.writeCharacteristic = char
+                        self.appendLog("✅ 数据通道选定: \(char.uuid.uuidString)")
                     }
                 }
-                // 订阅通知/指示特征
-                if char.properties.contains(.notify) || char.properties.contains(.indicate) {
+                // 订阅通知/指示特征（数据回包走这里）
+                if notifiable {
                     peripheral.setNotifyValue(true, for: char)
                 }
             }
