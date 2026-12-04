@@ -339,9 +339,11 @@ struct BMSStatusPage: View {
                 Text("V").font(.system(size: 17, weight: .semibold)).foregroundColor(Color(red: 0.561, green: 0.847, blue: 1.0))
             }
             HStack(spacing: 8) {
-                heroPill("充电电流", String(format: "%.2f A", st.chargeCurrent))
-                heroPill("放电电流", String(format: "%.2f A", st.dischargeCurrent))
-                heroPill("循环次数", st.cycleCount > 0 ? "\(st.cycleCount) 次" : "—")
+                heroPill("充电电流", String(format: "%.2f A", abs(st.chargeCurrent)))
+                heroPill("放电电流", String(format: "%.2f A", abs(st.dischargeCurrent)))
+                // 设备帧不提供循环次数，改用压差（各串电压 max-min，真实数据）
+                let delta = st.cellVoltages.isEmpty ? 0 : (st.cellVoltages.max() ?? 0) - (st.cellVoltages.min() ?? 0)
+                heroPill("压差", delta > 0 ? String(format: "%.0f mV", delta) : "—")
             }
         }
         .padding(18)
@@ -933,7 +935,9 @@ struct TowerStatusPage: View {
                         Text("V").font(.system(size: 17)).foregroundColor(Color(red: 0.561, green: 0.847, blue: 1.0))
                     }
                     HStack(spacing: 8) {
-                        twPill("电流", String(format: "%.2f A", d.current))
+                        // 充电去掉负号：显示绝对值 + 方向标注（放电↗/充电↘）
+                        twPill(d.current < 0 ? "充电电流" : "放电电流",
+                               String(format: "%.2f A", abs(d.current)))
                         twPill("串数", d.cellCount > 0 ? "\(d.cellCount) S" : "—")
                         twPill("轮询", "\(tower.pollCount)")
                     }
@@ -1113,6 +1117,9 @@ struct DiagnosticView: View {
                             diagRow("设备", tower.connected?.name ?? "(未连接)")
                             diagRow("轮询次数", "\(tower.pollCount)")
                             diagRow("帧 8909/8902/电芯", "\(tower.data.frame8909)/\(tower.data.frame8902)/\(tower.data.frameCells)")
+                            if !tower.rawFrames.isEmpty {
+                                diagRow("原始帧(最近)", tower.rawFrames.suffix(6).joined(separator: "\n"))
+                            }
                             logBlock(tower.log)
                         }
                         Button { UIPasteboard.general.string = diagText } label: {
@@ -1165,6 +1172,7 @@ struct DiagnosticView: View {
         out.append("=== 铁塔天邦达 V16 ===")
         out.append("状态:\(tower.connState.rawValue) 鉴权:\(tower.authenticated) 设备:\(tower.connected?.name ?? "无")")
         out.append("轮询:\(tower.pollCount) 帧:\(tower.data.frame8909)/\(tower.data.frame8902)/\(tower.data.frameCells)")
+        out.append(contentsOf: tower.rawFrames)
         out.append(contentsOf: tower.log)
         return out.joined(separator: "\n")
     }

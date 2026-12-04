@@ -28,6 +28,7 @@ final class TowerBLEManager: NSObject, ObservableObject {
     @Published private(set) var log: [String] = []
     @Published private(set) var authenticated = false
     @Published private(set) var pollCount = 0
+    @Published private(set) var rawFrames: [String] = []
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -104,6 +105,7 @@ final class TowerBLEManager: NSObject, ObservableObject {
         peripheral = nil
         data = TowerData()
         pollCount = 0
+        rawFrames = []
     }
 
     // MARK: 鉴权 + 轮询
@@ -155,15 +157,26 @@ final class TowerBLEManager: NSObject, ObservableObject {
     private func ingest(_ bytes: [UInt8], from char: CBCharacteristic) {
         guard bytes.count >= 7 else { return }
         let head = bytes[0]
-        if head == 0x0B && bytes.count >= 20 {
-            // 8909 容量帧
+        // ★ 8909 兼容：标准是 0x0B 头；部分板(如722)帧头非标准，但 [2]==0x03 且长度20、
+        //   不是电芯帧 → 也按 8909 尝试解析，解决"722 读不到容量帧"的问题。
+        let looks8909 = bytes.count >= 20 && ((head == 0x0B) || (bytes[2] == 0x03 && !looksLikeCells(bytes)))
+        if looks8909 {
             parse8909(bytes)
         } else if head == 0x01 && bytes.count >= 16 {
-            // 8902 状态帧
             parse8902(bytes)
-            } else if bytes.count == 20, looksLikeCells(bytes) {
-            // 电芯帧（无头，10 串大端 mV）— 按特征 UUID 末位定串段
+        } else if bytes.count == 20, looksLikeCells(bytes) {
             parseCells(bytes, from: char)
+        }
+        recordFrame(head, bytes)
+    }
+
+    /// 记录最近原始帧供诊断（去重、限长）
+    private func recordFrame(_ head: UInt8, _ bytes: [UInt8]) {
+        let hex = bytes.map { String(format: "%02X", $0) }.joined()
+        let line = "[\(String(format: "%02X", head))] \(hex)"
+        if rawFrames.last != line {
+            rawFrames.append(line)
+            if rawFrames.count > 16 { rawFrames.removeFirst() }
         }
     }
 
@@ -184,45 +197,50 @@ final class TowerBLEManager: NSObject, ObservableObject {
     private func parse8909(_ b: [UInt8]) {
         // [2]==0x02 待机 → 后面全 0，丢弃
         guard b[2] == 0x03 else { return }
-        // 镜像一致性校验: [4:5] 与 [18:19] 差值 >2 判错位帧
-        let curMain = Int16(bitPattern: be16(b, 4))
-        let curMirror = Int16(bitPattern: be16(b, 18))
-        guard abs(Int(curMain) - Int(curMirror)) <= 2 else { return }
-
-        let currentA = Double(curMain) * 0.01
         let voltageV = Double(be16(b, 6)) * 0.01
         let soc = Double(be16(b, 8))
         let capAh = Double(be16(b, 10)) * 0.01
         guard voltageV > 0 else { return }
 
+        // 电流取主区 [4:5]；镜像 [18:19] 仅在两者接近时才采信电流，
+        // 差异过大(错位帧)则保留上一次电流，不因此丢弃整帧(否则电压/SOC/容量都读不到)。
+        let curMain = Int16(bitPattern: be16(b, 4))
+        let curMirror = Int16(bitPattern: be16(b, 18))
+        let mirrorOK = abs(Int(curMain) - Int(curMirror)) <= 2
+
         var new = data
         new.packVoltage = voltageV
-        new.current = currentA
         new.soc = soc
+        if mirrorOK { new.current = Double(curMain) * 0.01 }
         if capAh > 0 { new.fullCapacity = capAh }
-        new.remainingCapacity = new.fullCapacity * soc / 100.0
+        if new.fullCapacity > 0 {
+            new.remainingCapacity = new.fullCapacity * soc / 100.0
+        }
         new.frame8909 += 1
         data = new
     }
 
     private func parse8902(_ b: [UInt8]) {
-        // ★ 与 8909 帧统一为 ×0.01：文档「totalMv/10 → mV=×10」即寄存器×0.01=V，
-        //   之前用 ×0.1 导致电压/电流小数点错一位（显示大 10 倍）。
+        // ★★ 关键修复：8902 只负责温度/串数，绝不覆盖电压/电流/SOC/容量。
+        //    协议明确「8909 给总压/SOC/容量，8902 给温度/串数，互不覆盖」。
+        //    之前两帧都写电压/电流/SOC → 交替覆盖 → 646 板数值狂跳。
         let voltageV = Double(be16(b, 1)) * 0.01
-        let currentA = Double(Int16(bitPattern: be16(b, 3))) * 0.01
         let soc = Double(b[5])
         let cellCount = Int(b[13])
-        // 全 0 待机帧丢弃
         guard voltageV > 0 || soc > 0 || cellCount > 0 else { return }
 
         var new = data
-        if voltageV > 0 { new.packVoltage = voltageV }
-        new.current = currentA
-        if soc > 0 { new.soc = soc }
         if cellCount > 0 { new.cellCount = cellCount }
-        // 温度 (有符号 °C, 固件 ×10 存 0.1℃ 的按 /10，这里按字节直接 ℃)
+        // 温度 (有符号 °C)
         new.temperatures = [Int8(bitPattern: b[9]), Int8(bitPattern: b[10]), Int8(bitPattern: b[11])].map { Double($0) }
         new.temperature = new.temperatures.first ?? 0
+
+        // 降级兜底：仅当从未成功解析 8909 帧时（如 722 老板），用 8902 的电压/SOC
+        // 兜底显示；一旦 8909 数据到达，立即让位给更权威的 8909。
+        if new.frame8909 == 0 {
+            if voltageV > 0 { new.packVoltage = voltageV }
+            if soc > 0 { new.soc = soc }
+        }
         new.frame8902 += 1
         data = new
     }
