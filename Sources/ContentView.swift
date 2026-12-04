@@ -130,8 +130,8 @@ struct BMSDetailView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            // 数据展示区(数据驱动, 具体字段待真机抓包校准)
-            BMSDataDashboard(frames: ble.receivedFrames)
+            // 数据展示区 (基于真机抓包解析)
+            BMSDataDashboard(frames: ble.receivedFrames, state: ble.latestState, frameCount: ble.validFrameCount)
 
             // 原始帧开关
             DisclosureGroup("原始报文 (\(ble.receivedFrames.count)帧)", isExpanded: $showRawData) {
@@ -201,8 +201,9 @@ struct BMSDetailView: View {
                     .disabled(command.isEmpty)
                 }
                 HStack {
-                    Button("读取数据") { ble.readValue() }
+                    Button("重新连接") { ble.reconnectNow() }
                         .buttonStyle(.bordered)
+                    Text("无数据时可手动触发重连").font(.caption2).foregroundColor(.secondary)
                 }
             }
             .padding()
@@ -228,37 +229,60 @@ struct BMSDetailView: View {
     }
 }
 
-// MARK: - 数据仪表盘 (数据驱动, 字段解析待校准)
+// MARK: - 数据仪表盘 (基于真机抓包解析)
 struct BMSDataDashboard: View {
     let frames: [String]
+    let state: BMSState
+    let frameCount: Int
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("电池数据").font(.headline)
-            if let last = frames.last {
-                // 此处展示数据项。安卓版从HEX帧解析出 SOC/电压/温度/电流等字段,
-                // 具体字节偏移需要从真机抓包校准(见 PROTOCOL.md "字段待校准"章节)
-                HStack {
-                    Text("最新帧长度: \(last.count/2) 字节")
-                    Spacer()
-                    Text("结束标志: \(last.hasSuffix(BLEManager.frameEndHex) ? "有效" : "无")")
-                        .foregroundColor(last.hasSuffix(BLEManager.frameEndHex) ? .green : .red)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("电池数据").font(.headline)
+                Spacer()
+                Text("已收 \(frameCount) 帧").font(.caption).foregroundColor(.secondary)
+            }
+
+            if frameCount > 0 {
+                // 解析出的字段
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                    metricCard("总电压", state.packVoltage > 0 ? String(format: "%.2f V", state.packVoltage) : "—")
+                    metricCard("电流", String(format: "%.2f A", state.current))
+                    metricCard("电量 SOC", state.soc > 0 ? String(format: "%.0f %%", state.soc) : "—")
+                    metricCard("温度", state.temperature != 0 ? String(format: "%.1f ℃", state.temperature) : "—")
+                    metricCard("电芯串数", state.cellCount > 0 ? "\(state.cellCount) S" : "—")
+                    metricCard("帧数", "\(frameCount)")
                 }
-                .font(.caption)
-
-                Divider()
-
-                Text("解析说明：协议帧结构已逆向，但各数据字段（SOC/电压/温度/电流/继电器状态等）")
-                    .font(.caption) + Text("的具体字节偏移需使用真机抓取的报文校准").font(.caption).bold()
-                    + Text("。把一帧真实数据发我即可完成解析映射。").font(.caption)
-                    .foregroundColor(.secondary)
+                if !state.serial.isEmpty {
+                    Text("序列号: \(state.serial)").font(.caption2).foregroundColor(.secondary)
+                        .textSelection(.enabled)
+                }
+                if !state.firmware.isEmpty {
+                    Text("固件: \(state.firmware)").font(.caption2).foregroundColor(.secondary)
+                        .lineLimit(2).textSelection(.enabled)
+                }
+                // TLV 原始字段(调试字段映射)
+                if !state.rawFields.isEmpty {
+                    DisclosureGroup("原始字段 (\(state.rawFields.count))") {
+                        ForEach(Array(state.rawFields.enumerated()), id: \.offset) { _, f in
+                            HStack {
+                                Text(String(format: "ID 0x%02X", f.id))
+                                Spacer()
+                                Text("\(f.value) (0x\(String(f.value, radix: 16).uppercased()))")
+                            }
+                            .font(.caption2)
+                        }
+                    }
+                    .font(.caption)
+                }
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "battery.100")
                         .font(.system(size: 30))
                         .foregroundColor(Color(UIColor.tertiaryLabel))
-                    Text("暂无数据").font(.headline)
-                    Text("连接设备后数据将显示在此").font(.caption).foregroundColor(.secondary)
+                    Text("等待设备数据…").font(.headline)
+                    Text("设备首次连接常不推送，App 会自动重连。若长时间无数据请点下方「重新连接」")
+                        .font(.caption).foregroundColor(.secondary).multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity)
                 .padding()
@@ -268,6 +292,17 @@ struct BMSDataDashboard: View {
         .background(Color(uiColor: .secondarySystemBackground))
         .cornerRadius(10)
         .padding(.horizontal)
+    }
+
+    private func metricCard(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption2).foregroundColor(.secondary)
+            Text(value).font(.system(size: 17, weight: .semibold))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(Color(uiColor: .systemBackground))
+        .cornerRadius(8)
     }
 }
 
