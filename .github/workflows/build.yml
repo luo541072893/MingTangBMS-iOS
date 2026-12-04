@@ -1,0 +1,46 @@
+name: Build MingTangBMS IPA
+
+# 免费云端编译：把本仓库传到 GitHub，此工作流会自动编译并产出 .ipa 供下载
+# 触发方式： push 代码，或在 Actions 页面手动点 Run workflow
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 xcodegen
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        run: xcodegen generate
+
+      - name: 编译（不签名）
+        run: |
+          xcodebuild \
+            -project MingTangBMS.xcodeproj \
+            -scheme MingTangBMS \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: 打包 IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/MingTangBMS.app Payload/
+          zip -q -r MingTangBMS.ipa Payload
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: MingTangBMS-ipa
+          path: MingTangBMS.ipa

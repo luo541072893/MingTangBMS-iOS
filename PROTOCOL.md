@@ -1,0 +1,107 @@
+# 明唐BMS BLE 通信协议（逆向文档）
+
+> 来源：逆向 `明唐BMS 1.3.0 免登录版.apk`，包名 `com.example.mingtangbms`
+> 逆向方式：解包 APK → dex 静态分析（androguard）→ 交叉引用定位 BLE 代码
+> 核心类：`com.example.mingtangbms.fragment.FragmentBt`、`bt/BluetoothChatService`
+
+---
+
+## 1. 连接方式：双模（SPP + BLE）
+
+该 App 同时实现了两套蓝牙通信：
+
+| 通道 | 实现类 | iOS 可用性 |
+|---|---|---|
+| 经典蓝牙 SPP | `BluetoothChatService`（`createRfcommSocketToServiceRecord`，UUID `00001101-0000-1000-8000-00805F9B34FB`） | ❌ iOS 不支持（需 MFi） |
+| BLE GATT | `FragmentBt`（`bleConnect` / `initServiceAndCharacter` / `readData` / `sendMsg` / `BluetoothGattCallback`） | ✅ CoreBluetooth 支持 |
+
+**iOS 版走 BLE 通道，可行。**
+
+---
+
+## 2. 设备识别
+
+- 设备名正则（源码中的字符串）：`(B)\d{3}[A-Z]{1}\d{7}`
+  - 即：`B` + 3位数字 + 1个大写字母 + 7位数字，例如 `B101N1234567`
+- 型号白名单（`FragmentBt.<init>` 中的字符串常量）：
+  `B101N, B104N, B105N, B108N, B109N, B121N, B128N, B201N, B202N, B203N, B205N, B301N, B302N, B303N, B312N, B321N, B501N, B506N, B507N, B508N, B516N, B518N, B526N, B528N, B529N ...`
+- 扫描：Android 用 `BluetoothLeScanner` + `ScanCallback`；iOS 用 `CBCentralManager.scanForPeripherals`
+
+---
+
+## 3. GATT 服务与特征 UUID
+
+逆向 `initServiceAndCharacter` 方法得到：
+
+| 项 | UUID | 说明 |
+|---|---|---|
+| 主服务 | `0000fa00-0000-1000-8000-00805f9b34fb` | 设备自定义服务（源码写死判断） |
+| 电池服务 | `0000180f-0000-1000-8000-00805f9b34fb` | 标准 Battery Service |
+| 通知特征 | `00002a18-0000-1000-8000-00805f9b34fb` | `onServicesDiscovered` 中写死订阅 |
+| SPP 服务 | `00001101-0000-1000-8000-00805f9b34FB` | 经典蓝牙串口（iOS 不用） |
+
+**关键**：安卓版并非把所有 UUID 写死，而是**遍历所有服务下的所有特征，按特征属性（PROPERTY_READ / WRITE / NOTIFY / INDICATE）动态归类**为：
+- `read_UUID_chara` / `read_UUID_service`
+- `write_UUID_chara` / `write_UUID_service`
+- `notify_UUID_chara` / `notify_UUID_service`
+- `indicate_UUID_chara` / `indicate_UUID_service`
+
+iOS 版 `BLEManager` 已按同样逻辑实现（发现服务后遍历特征，按 `CBCharacteristicProperties` 分类）。
+
+---
+
+## 4. 数据帧格式
+
+### 接收（设备 → App）
+逆向 `FragmentBt$6.onCharacteristicChanged`：
+
+1. 收到字节 → `HexUtil.byte2HexStr()` 转为**大写 HEX 字符串**
+2. 追加到累积缓冲区 `access$1600`
+3. 判断缓冲区是否 `endsWith("5B454E445D")`
+   - `5B454E445D` = ASCII `[END]`（帧结束标志）
+4. 若命中 → 截取完整帧交给 UI 线程处理，并清空缓冲
+
+**iOS 实现**：`BLEManager.ingest(data:)` 完全复刻此逻辑。
+
+### 发送（App → 设备）
+逆向 `sendMsg`：
+1. 取 `write_UUID_service` → `write_UUID_chara`
+2. 把指令字符串 `getBytes()` 转字节（部分指令是 HEX 字节数组）
+3. `setValue(byte[])` → `writeCharacteristic()`
+
+**iOS 实现**：`sendCommand(_:)` 文本、`sendHexCommand(_:)` 字节数组。
+
+---
+
+## 5. 已知指令 / 数据线索
+
+| 线索 | 值 | 来源 |
+|---|---|---|
+| 帧结束标志 | `5B454E445D` (`[END]`) | `onCharacteristicChanged` |
+| 登录/用户信息键 | `MTBMSUserInfo`、`login_time` | `FragmentBt.onViewClick` |
+| 指令下发（网络通道） | `BtComandBean` → JSON：`number` / `username` / `cmds` / `sendtime` | `BtComandBean.toJsonString` |
+| 功能参数 | 充电/放电过流保护（L1/L2/L3）、加热温度（启动/停止/恢复/禁止）、继电器状态、预热、均衡、SOC、电流、电压、温度、ICCID/IMEI/IP/定位 | 大量 Fragment 的 ViewBinding ID |
+
+---
+
+## 6. 字段待校准（重要）
+
+App 从 HEX 帧中解析出 SOC / 电压 / 温度 / 电流 / 继电器状态等具体字段，这部分逻辑分散在 254 个 Fragment 类中，**字节偏移依赖具体设备型号与固件**。
+
+仅凭静态逆向无法 100% 确定每个字段的字节位置，需要**真机抓一帧真实数据**来校准：
+
+> 请在 App 的「原始报文」区域复制一段完整帧（以 `5B454E445D` 结尾）发给我，
+> 我即可完成字段解析映射，把仪表盘补充成完整的 SOC/电压/温度展示。
+
+---
+
+## 7. 项目规模说明
+
+- 应用自有类：**425 个**，其中 `fragment` 包 **254 个**（各类 BMS 参数配置页）
+- 其他模块：`zxingnew`(扫码21) / `utils`(20) / `filePicker`(15) / `okhttp`(15) / `adapter`(14) / `bean`(14) / `jt808`(9，车载定位协议) / `bt`(5) / `update`(4，固件升级) / `ftp`(3) / `fastsocketclient`(6)
+
+"完整复刻"全部 254 个参数页面属于大型工程，超出一次性交付范围。本工程交付：
+- ✅ 完整的 BLE 扫描/连接/服务发现/读写/通知/分帧框架（协议正确）
+- ✅ 数据驱动的仪表盘 UI 骨架
+- ⏳ 具体字段解析（待真机数据校准）
+- ⏳ 参数配置页 / 固件升级 / 扫码 / 网络通道（可后续按需扩展）
