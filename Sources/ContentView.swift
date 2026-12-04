@@ -43,10 +43,10 @@ struct ContentView: View {
                 .frame(width: 10, height: 10)
             Text(ble.connectionState.rawValue)
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundColor(.secondary)
             Spacer()
             if let device = ble.connectedDevice {
-                Text(device.name).font(.caption).foregroundStyle(.secondary)
+                Text(device.name).font(.caption).foregroundColor(.secondary)
             }
         }
         .padding(.horizontal)
@@ -86,12 +86,12 @@ struct DeviceScanView: View {
                     VStack(spacing: 12) {
                         Image(systemName: "waveform")
                             .font(.system(size: 40))
-                            .foregroundStyle(.tertiary)
+                            .foregroundColor(Color(UIColor.tertiaryLabel))
                         Text(ble.isScanning ? "正在搜索…" : "未发现设备")
                             .font(.headline)
                         Text("打开BMS设备电源，靠近iPhone后点击上方扫描")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity)
@@ -103,13 +103,13 @@ struct DeviceScanView: View {
                         } label: {
                             HStack {
                                 Image(systemName: "battery.100.bolt")
-                                    .foregroundStyle(.blue)
+                                    .foregroundColor(.blue)
                                 VStack(alignment: .leading) {
                                     Text(device.name).font(.headline)
-                                    Text("信号 \(device.rssi) dBm").font(.caption).foregroundStyle(.secondary)
+                                    Text("信号 \(device.rssi) dBm").font(.caption).foregroundColor(.secondary)
                                 }
                                 Spacer()
-                                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                                Image(systemName: "chevron.right").foregroundColor(Color(UIColor.tertiaryLabel))
                             }
                             .padding(.vertical, 4)
                         }
@@ -149,7 +149,7 @@ struct BMSDetailView: View {
 
             // 指令发送区
             VStack(alignment: .leading, spacing: 8) {
-                Text("发送指令 (HEX 或文本)").font(.caption).foregroundStyle(.secondary)
+                Text("发送指令 (HEX 或文本)").font(.caption).foregroundColor(.secondary)
                 HStack {
                     TextField("如 5B524541445D 或文本指令", text: $command)
                         .textFieldStyle(.roundedBorder)
@@ -198,7 +198,7 @@ struct BMSDataDashboard: View {
                     Text("最新帧长度: \(last.count/2) 字节")
                     Spacer()
                     Text("结束标志: \(last.hasSuffix(BLEManager.frameEndHex) ? "有效" : "无")")
-                        .foregroundStyle(last.hasSuffix(BLEManager.frameEndHex) ? .green : .red)
+                        .foregroundColor(last.hasSuffix(BLEManager.frameEndHex) ? .green : .red)
                 }
                 .font(.caption)
 
@@ -207,14 +207,14 @@ struct BMSDataDashboard: View {
                 Text("解析说明：协议帧结构已逆向，但各数据字段（SOC/电压/温度/电流/继电器状态等）")
                     .font(.caption) + Text("的具体字节偏移需使用真机抓取的报文校准").font(.caption).bold()
                     + Text("。把一帧真实数据发我即可完成解析映射。").font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundColor(.secondary)
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "battery.100")
                         .font(.system(size: 30))
-                        .foregroundStyle(.tertiary)
+                        .foregroundColor(Color(UIColor.tertiaryLabel))
                     Text("暂无数据").font(.headline)
-                    Text("连接设备后数据将显示在此").font(.caption).foregroundStyle(.secondary)
+                    Text("连接设备后数据将显示在此").font(.caption).foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity)
                 .padding()
@@ -227,7 +227,9 @@ struct BMSDataDashboard: View {
     }
 }
 
-#Preview {
-    ContentView()
-        .environmentObject(BLEManager())
+struct ContentView_Previews: PreviewProvider {
+    static var previews: some View {
+        ContentView()
+            .environmentObject(BLEManager())
+    }
 }

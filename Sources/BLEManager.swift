@@ -116,7 +116,7 @@ final class BLEManager: NSObject, ObservableObject {
             lastError = "写特征不可用, 请先连接并发现服务"
             return
         }
-        let type: CBCharacteristicWriteType = char.properties.contains(.writeResponse)
+        let type: CBCharacteristicWriteType = char.properties.contains(.write)
             ? .withResponse : .withoutResponse
         guard let data = command.data(using: .utf8) else { return }
         peripheral.writeValue(data, for: char, type: type)
@@ -133,7 +133,7 @@ final class BLEManager: NSObject, ObservableObject {
             lastError = "HEX 格式无效: \(hex)"
             return
         }
-        let type: CBCharacteristicWriteType = char.properties.contains(.writeResponse)
+        let type: CBCharacteristicWriteType = char.properties.contains(.write)
             ? .withResponse : .withoutResponse
         peripheral.writeValue(data, for: char, type: type)
     }
@@ -257,8 +257,8 @@ extension BLEManager: CBPeripheralDelegate {
         Task { @MainActor in
             guard let chars = service.characteristics else { return }
             for char in chars {
-                // 写特征: 支持 write 或 writeResponse
-                if char.properties.contains(.write) || char.properties.contains(.writeResponse) {
+                // 写特征: 支持 write (带响应) 或 writeWithoutResponse
+                if char.properties.contains(.write) || char.properties.contains(.writeWithoutResponse) {
                     self.writeCharacteristic = char
                 }
                 // 读特征
