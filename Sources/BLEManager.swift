@@ -536,7 +536,10 @@ struct BMSParser {
         let bytes = b.isEmpty ? [] : b
         return String(bytes: bytes, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .filter { $0.isASCII && !$0.isControl } ?? ""
+            .filter { c in
+                guard let a = c.asciiValue else { return false }
+                return a >= 0x20 && a != 0x7F
+            } ?? ""
     }
 }
 
