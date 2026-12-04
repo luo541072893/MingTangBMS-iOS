@@ -161,14 +161,19 @@ final class TowerBLEManager: NSObject, ObservableObject {
         } else if head == 0x01 && bytes.count >= 16 {
             // 8902 状态帧
             parse8902(bytes)
-        } else if bytes.count == 20, looksLikeCells(bytes) {
-            // 电芯帧（无头，10 串大端 mV）— 用特征序号定位串号段
-            parseCells(bytes, charIndex: indexOf(char: char))
+            } else if bytes.count == 20, looksLikeCells(bytes) {
+            // 电芯帧（无头，10 串大端 mV）— 按特征 UUID 末位定串段
+            parseCells(bytes, from: char)
         }
     }
 
-    private func indexOf(char: CBCharacteristic) -> Int {
-        readChars.firstIndex(where: { $0.uuid == char.uuid }) ?? 0
+    /// 电芯特征 UUID 末两位 → 起始串号（8903=1~10串, 8904=11~20串, 8907=21~30串）
+    private func cellBase(for char: CBCharacteristic) -> Int? {
+        let u = char.uuid.uuidString.replacingOccurrences(of: "-", with: "").uppercased()
+        if u.contains("8903") { return 0 }
+        if u.contains("8904") { return 10 }
+        if u.contains("8907") { return 20 }
+        return nil
     }
 
     private func be16(_ b: [UInt8], _ p: Int) -> UInt16 {
@@ -201,8 +206,10 @@ final class TowerBLEManager: NSObject, ObservableObject {
     }
 
     private func parse8902(_ b: [UInt8]) {
-        let voltageV = Double(be16(b, 1)) * 0.1
-        let currentA = Double(Int16(bitPattern: be16(b, 3))) * 0.1
+        // ★ 与 8909 帧统一为 ×0.01：文档「totalMv/10 → mV=×10」即寄存器×0.01=V，
+        //   之前用 ×0.1 导致电压/电流小数点错一位（显示大 10 倍）。
+        let voltageV = Double(be16(b, 1)) * 0.01
+        let currentA = Double(Int16(bitPattern: be16(b, 3))) * 0.01
         let soc = Double(b[5])
         let cellCount = Int(b[13])
         // 全 0 待机帧丢弃
@@ -231,21 +238,27 @@ final class TowerBLEManager: NSObject, ObservableObject {
         return nonzero >= 2
     }
 
-    private func parseCells(_ b: [UInt8], charIndex: Int) {
+    private func parseCells(_ b: [UInt8], from char: CBCharacteristic) {
+        // ★ 用特征 UUID 末位定串段，不用轮询数组索引（索引含 8902/8905/8906 等，会把
+        //   8904 误判成 11~20 之外的位置，导致 20 串被填到 21~30 → 显示 30 串）。
+        guard let base = cellBase(for: char) else { return }
+        let need = base + 10
         var cells = data.cellVoltages
-        // 按特征在轮询数组中的位置推定起始串号 (8903=第1~10串, 8904=11~20, 8907=21~30)
-        let base = charIndex * 10
+        while cells.count < need { cells.append(0) }
         for i in stride(from: 0, to: 20, by: 2) {
             let v = Double(be16(b, i))
             let idx = base + i / 2
-            while cells.count <= idx { cells.append(0) }
             if v >= 1000 && v <= 5000 { cells[idx] = v }
         }
+        // 有效串数 = 末尾非零串的下标 +1；20 串板只填到 8904，不会凭空生成 30 串
+        var last = 0
+        for (idx, v) in cells.enumerated() where v > 0 { last = idx + 1 }
         var new = data
-        new.cellVoltages = cells
-        new.cellMaxmV = cells.max() ?? 0
-        new.cellMinmV = cells.min() ?? 0
-        new.cellDelta = 0 // 由计算属性覆盖，见 TowerData
+        new.cellVoltages = Array(cells.prefix(last))
+        // 串数优先取 8902 帧报告值（更可靠），仅在无报告时用实际非零串数
+        if new.cellCount <= 0 { new.cellCount = last }
+        new.cellMaxmV = new.cellVoltages.max() ?? 0
+        new.cellMinmV = new.cellVoltages.min() ?? 0
         new.frameCells += 1
         data = new
     }

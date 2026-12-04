@@ -20,6 +20,10 @@ final class BLEManager: NSObject, ObservableObject {
     static let cmdSettingRead = "settingread"
     /// 帧尾 [END]
     static let frameEndBytes: [UInt8] = [0x5B, 0x45, 0x4E, 0x44, 0x5D]
+    /// 明唐板白名单：广播名必须以 B321 开头（真机如 B321B2821170），过滤周围其它 BLE 设备
+    static func isBMSName(_ name: String) -> Bool {
+        name.uppercased().hasPrefix("B321")
+    }
 
     // MARK: - 发布状态
     @Published private(set) var state: CBManagerState = .unknown
@@ -348,6 +352,8 @@ extension BLEManager: CBCentralManagerDelegate {
             let name = peripheral.name
                 ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
                 ?? "未知设备"
+            // ★ 与铁塔白名单一致：明唐只认 B321 开头的板子，过滤掉周围其它 BLE 设备
+            guard Self.isBMSName(name) else { return }
             if self.discoveredDevices.contains(where: { $0.peripheral.identifier == peripheral.identifier }) {
                 return
             }
@@ -530,6 +536,24 @@ struct BMSState {
     var faultCounters: [(id: UInt8, value: UInt64)] = []
     var updateTime: String = ""
 
+    // MARK: GPS / 网络状态（APK tag 0x33~0x36，实证）
+    var simState: Int = 0          // tag 0x33: SIM 状态
+    var gsmSignal: Int = 0         // tag 0x34: GSM 信号强度
+    var netState: Int = 0          // tag 0x35: 网络状态
+    var gpsFixed: Bool = false     // tag 0x36 byte0: 是否已定位
+    var gpsCount: Int = 0          // tag 0x36 byte1: 定位卫星数
+    var epoState: Int = 0          // tag 0x36 byte2: EPO 状态
+
+    /// GPS 状态描述（对应原 App「已定位,6颗星 / EPO已下载」）
+    var gpsStatusText: String {
+        if gpsFixed {
+            return "已定位, \(gpsCount)颗星"
+        } else if epoState > 0 {
+            return "定位中, \(gpsCount)颗星"
+        }
+        return gpsCount > 0 ? "\(gpsCount)颗星" : "未定位"
+    }
+
     /// 压差 mV
     var cellDelta: Double {
         guard !cellVoltages.isEmpty else {
@@ -574,12 +598,12 @@ struct BMSParser {
                 st.cellMinmV = Double(beU16(val, 0))
             case 0x0A: // 总电压 be16 /100 -> V
                 st.packVoltage = Double(beU16(val, 0)) / 100.0
-            case 0x0D: // 放电电流 be32 (mA)
-                let a = Double(beU32(val, 0)) / 1000.0
-                if a > 0 { st.dischargeCurrent = a; st.current = a }
-            case 0x0F: // 充电电流 be32 (mA)
-                let a = Double(beU32(val, 0)) / 1000.0
+            case 0x0D: // ★ 充电电流 chCur (APK case13=signed be32, mA)
+                let a = Double(Int32(bitPattern: beU32(val, 0))) / 1000.0
                 if a > 0 { st.chargeCurrent = a; st.current = -a }
+            case 0x0F: // ★ 放电电流 dChCur (APK case15=signed be32, mA)
+                let a = Double(Int32(bitPattern: beU32(val, 0))) / 1000.0
+                if a > 0 { st.dischargeCurrent = a; st.current = a }
             case 0x1B, 0x1C, 0x1D: // 温度 1/2/3 i16 be /100 -> ℃ (忽略 -27300 占位)
                 let t = Double(Int16(bitPattern: beU16(val, 0))) / 100.0
                 if t > -100 {
@@ -605,6 +629,16 @@ struct BMSParser {
                 st.modelCode = ascii(val)
             case 0x27: // 生产日期 ASCII
                 break
+            case 0x33: // SIM 状态
+                st.simState = Int(val[0])
+            case 0x34: // GSM 信号
+                st.gsmSignal = Int(val[0])
+            case 0x35: // 网络状态
+                st.netState = Int(val[0])
+            case 0x36: // GPS: [fixed][count][epo]
+                if val.count >= 1 { st.gpsFixed = val[0] != 0 }
+                if val.count >= 2 { st.gpsCount = Int(val[1]) }
+                if val.count >= 3 { st.epoState = Int(val[2]) }
             case 0x16, 0x13, 0x1A, 0x14, 0x08, 0x09, 0x0B, 0x0C, 0x0E, 0x10, 0x11, 0x12, 0x15, 0x17, 0x18, 0x19, 0x1E, 0x1F: // 计数/状态类字段
                 st.faultCounters.append((tag, beUInt(val)))
             default:

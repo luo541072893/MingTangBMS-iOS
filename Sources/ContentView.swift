@@ -259,12 +259,16 @@ func connBar(name: String, proto: String, detail: String, soc: String, tint: Col
 // MARK: ============ 页面1：状态 ============
 struct BMSStatusPage: View {
     @EnvironmentObject var ble: BLEManager
+    @EnvironmentObject var gps: GPSSpeedManager
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
                 let st = ble.latestState
                 // 英雄卡
                 heroCard(st: st)
+
+                // GPS 车速 + 定位状态（速度来自手机定位，定位状态来自板子 tag 0x36）
+                gpsCard(st: st)
 
                 // SOC 环 + 容量
                 socCard(st: st)
@@ -354,6 +358,39 @@ struct BMSStatusPage: View {
         }
         .padding(14)
         .glassCard()
+    }
+
+    private func gpsCard(st: BMSState) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: "location.fill").foregroundColor(Theme.green)
+                    .font(.system(size: 13))
+                Text("GPS 定位 · 车速").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.txt)
+                Spacer()
+                HStack(spacing: 4) {
+                    Circle().fill(st.gpsFixed ? Theme.green : Theme.amber).frame(width: 6, height: 6)
+                    Text(st.gpsStatusText).font(.system(size: 10)).foregroundColor(Theme.sub)
+                }
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(gps.authorized ? String(format: "%.0f", gps.speedKmh) : "--")
+                    .font(.system(size: 34, weight: .heavy)).foregroundColor(Theme.cyan)
+                Text("km/h").font(.system(size: 13)).foregroundColor(Theme.sub)
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("SIM \(st.simState > 0 ? "正常" : "无/未插")").font(.system(size: 10)).foregroundColor(Theme.dim)
+                    Text("信号 \(st.gsmSignal) · EPO \(st.epoState)").font(.system(size: 10)).foregroundColor(Theme.dim)
+                }
+            }
+            if !gps.authorized {
+                Text("点此开启定位权限以显示车速").font(.system(size: 10)).foregroundColor(Theme.amber)
+                    .onTapGesture { gps.start() }
+            }
+        }
+        .padding(14)
+        .glassCard(tint: Theme.green)
+        .onAppear { gps.start() }
+        .onDisappear { gps.stop() }
     }
 
     private func metricCard(_ k: String, _ v: String, icon: String, tint: Color) -> some View {

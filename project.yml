@@ -34,6 +34,7 @@ targets:
       INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait"
       INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: "需要蓝牙权限以连接明唐BMS电池管理设备"
       INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription: "需要蓝牙权限以连接明唐BMS电池管理设备"
+      INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "需要定位权限以显示实时GPS车速（与原厂App一致）"
       SWIFT_VERSION: "5.0"
       TARGETED_DEVICE_FAMILY: "1,2"
       IPHONEOS_DEPLOYMENT_TARGET: "15.0"

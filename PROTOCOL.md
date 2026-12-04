@@ -7,7 +7,12 @@
 > - 数据走 Notification(0x1B)，帧尾 `[END]`；TLV 为 `[00][Tag][Len][Value]` 大端，每字段前有 `0x00` 前导。
 > - 换算：总电压/100→V，电流/1000→A，温度/100→℃，容量/1000→Ah，SOC 直接为 %。
 > - 数据特征按属性动态识别（HCI 实测 handle 0x000E，UUID 随设备变，不要写死）。
-> 当前 `BLEManager.swift` 已按实证协议重写。下文仅保留作 APK 静态分析存档。
+> **二次勘误（2026-12-05，真机反馈）**：
+> - **电流 tag 对调**：APK 源码 `case 13(0x0D)→chCur(充电)`、`case 15(0x0F)→dChCur(放电)`，均为 signed be32。此前按早期文档写成 0x0D=放电/0x0F=充电，导致充放电相反——已对调。
+> - **GPS 状态 tag 0x36**：APK `case 54 → gpsFixed/gpsCount/epoState`，实证 `00 01 01`=已定位/1星/EPO已下载。板子 BLE **不返回速度值**；原厂 App 的「GPS 车速」来自手机定位 `AMapLocation.getSpeed()`，iOS 端用 CoreLocation (`GPSSpeedManager.swift`) 实现。
+> - **铁塔 8902 帧换算**：电压/电流统一 ×0.01（此前误用 ×0.1 导致小数点错一位）。8902 帧电流负值=充电、正值=放电。
+> - **铁塔电芯串段**：按特征 UUID 末位定串段（8903→1~10串 / 8904→11~20串 / 8907→21~30串），此前用轮询数组索引导致 20 串被识别成 30 串。
+> 当前 `BLEManager.swift` / `TowerBLEManager.swift` 已按上述修正。下文仅保留作 APK 静态分析存档。
 
 > 来源：逆向 `明唐BMS 1.3.0 免登录版.apk`，包名 `com.example.mingtangbms`
 > 逆向方式：解包 APK → dex 静态分析（androguard）→ 交叉引用定位 BLE 代码

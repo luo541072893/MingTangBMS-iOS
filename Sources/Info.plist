@@ -36,5 +36,7 @@
     <string>需要蓝牙权限以连接明唐BMS电池管理设备</string>
     <key>NSBluetoothPeripheralUsageDescription</key>
     <string>需要蓝牙权限以连接明唐BMS电池管理设备</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>需要定位权限以显示实时GPS车速（与原厂App一致）</string>
 </dict>
 </plist>
