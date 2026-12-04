@@ -28,14 +28,43 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Text("BMS 保护板").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.txt)
+                    HStack(spacing: 7) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(Theme.gradBluePurple)
+                                .frame(width: 24, height: 24)
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(.white)
+                        }
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("BMS 保护板")
+                                .font(.system(size: 15, weight: .heavy))
+                                .foregroundColor(Theme.txt)
+                            Text("BATTERY MANAGEMENT")
+                                .font(.system(size: 7, weight: .medium))
+                                .foregroundColor(Theme.dim)
+                        }
+                    }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if ble.connectedDevice != nil || tower.connected != nil {
                         Button {
                             ble.disconnect(); tower.disconnect()
                         } label: {
-                            Text("断开").foregroundColor(.red)
+                            HStack(spacing: 4) {
+                                Image(systemName: "wifi.slash")
+                                Text("断开")
+                            }
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(Theme.red)
+                            .padding(.horizontal, 11).padding(.vertical, 6)
+                            .background(Theme.red.opacity(0.12))
+                            .cornerRadius(9)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9)
+                                    .stroke(Theme.red.opacity(0.45), lineWidth: 1)
+                            )
                         }
                     }
                 }
