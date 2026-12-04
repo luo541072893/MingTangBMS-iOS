@@ -261,8 +261,12 @@ final class BLEManager: NSObject, ObservableObject {
             var frame = Array(byteBuffer[..<e])
             byteBuffer.removeFirst(e + end.count)
 
-            // 丢弃帧头之前的杂字节（含前一帧残留的 00）
-            while !frame.isEmpty && frame[0] != 0x45 { frame.removeFirst() }
+            // 丢弃帧头之前的杂字节（含前一帧残留的 00 / 分片续传）
+            // ★ 帧头首字节是 0xE1(E1实时帧) 或 0xE2(E2参数帧)，不是 ASCII 'E'(0x45)！
+            //   之前误用 0x45 导致整帧被删空、零帧。
+            while !frame.isEmpty && frame[0] != 0xE1 && frame[0] != 0xE2 {
+                frame.removeFirst()
+            }
             guard frame.count >= 6 else { continue }
             processFrame(frame)
         }
@@ -273,7 +277,8 @@ final class BLEManager: NSObject, ObservableObject {
 
     /// 处理一帧完整数据
     private func processFrame(_ bytes: [UInt8]) {
-        let isE1 = bytes.count > 1 && bytes[1] == 0x31
+        // ★ 帧头首字节: 0xE1=E1实时帧, 0xE2=E2参数帧（不是 ASCII '1'=0x31）
+        let isE1 = bytes.first == 0xE1
         let type = isE1 ? "E1(实时)" : "E2(参数)"
         validFrameCount += 1
         let hex = bytes.map { String(format: "%02X", $0) }.joined()
