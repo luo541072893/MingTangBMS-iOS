@@ -1,26 +1,42 @@
 import SwiftUI
 
+/// 扫描列表项（Identifiable）
+struct ScanDevice: Identifiable {
+    let id: UUID
+    let name: String
+    let rssi: Int
+}
+
+// MARK: - 根视图：协议选择 → 扫描 → 五页仪表盘
 struct ContentView: View {
     @EnvironmentObject var ble: BLEManager
+    @EnvironmentObject var tower: TowerBLEManager
+    @State private var showDiagnostics = false
 
     var body: some View {
         NavigationView {
-            VStack(spacing: 0) {
-                // 顶部状态栏
-                statusHeader
-
-                if ble.connectedDevice == nil {
-                    DeviceScanView()
+            ZStack {
+                Theme.bgGradient().ignoresSafeArea()
+                if ble.connectedDevice != nil {
+                    BMSMainView(showDiagnostics: $showDiagnostics)
+                } else if tower.connected != nil {
+                    TowerMainView(showDiagnostics: $showDiagnostics)
                 } else {
-                    BMSDetailView()
+                    ProtocolSelectView()
                 }
             }
-            .navigationTitle("明唐BMS")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Text("BMS 保护板").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.txt)
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    if ble.connectedDevice != nil {
-                        Button("断开") { ble.disconnect() }
+                    if ble.connectedDevice != nil || tower.connected != nil {
+                        Button {
+                            ble.disconnect(); tower.disconnect()
+                        } label: {
+                            Text("断开").foregroundColor(.red)
+                        }
                     }
                 }
             }
@@ -35,408 +51,1056 @@ struct ContentView: View {
         }
         .navigationViewStyle(.stack)
     }
-
-    private var statusHeader: some View {
-        HStack {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 10, height: 10)
-            Text(ble.connectionState.rawValue)
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-            Spacer()
-            if let device = ble.connectedDevice {
-                Text(device.name).font(.caption).foregroundColor(.secondary)
-            }
-        }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(Color(uiColor: .secondarySystemBackground))
-    }
-
-    private var statusColor: Color {
-        switch ble.connectionState {
-        case .ready, .connected: return .green
-        case .connecting, .discovering, .scanning: return .orange
-        case .failed: return .red
-        default: return .gray
-        }
-    }
 }
 
-// MARK: - 设备扫描页
-struct DeviceScanView: View {
+// MARK: - 协议选择 + 扫描页
+struct ProtocolSelectView: View {
     @EnvironmentObject var ble: BLEManager
+    @EnvironmentObject var tower: TowerBLEManager
 
     var body: some View {
-        VStack {
-            Button {
-                if ble.isScanning { ble.stopScanning() } else { ble.startScanning() }
-            } label: {
-                Label(ble.isScanning ? "停止扫描" : "扫描BMS设备", systemImage: ble.isScanning ? "stop.circle" : "waveform")
-                    .frame(maxWidth: .infinity)
-                    .padding()
-                    .background(ble.isScanning ? Color.red.opacity(0.15) : Color.blue.opacity(0.15))
-                    .cornerRadius(10)
-            }
-            .padding()
-
-            List {
-                if ble.discoveredDevices.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "waveform")
-                            .font(.system(size: 40))
-                            .foregroundColor(Color(UIColor.tertiaryLabel))
-                        Text(ble.isScanning ? "正在搜索…" : "未发现设备")
-                            .font(.headline)
-                        Text("打开BMS设备电源，靠近iPhone后点击上方扫描")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 40)
-                } else {
-                    ForEach(ble.discoveredDevices) { device in
-                        Button {
-                            ble.connect(to: device)
-                        } label: {
-                            HStack {
-                                Image(systemName: "battery.100.bolt")
-                                    .foregroundColor(.blue)
-                                VStack(alignment: .leading) {
-                                    Text(device.name).font(.headline)
-                                    Text("信号 \(device.rssi) dBm").font(.caption).foregroundColor(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").foregroundColor(Color(UIColor.tertiaryLabel))
-                            }
-                            .padding(.vertical, 4)
-                        }
-                    }
-                }
-            }
-            .listStyle(.insetGrouped)
-        }
-    }
-}
-
-// MARK: - 设备详情/数据页
-struct BMSDetailView: View {
-    @EnvironmentObject var ble: BLEManager
-    @State private var command = ""
-    @State private var showRawData = false
-    @State private var showDiagnostics = false
-
-    var body: some View {
-        // 整页可上下滑动，不再被诊断内容撑死
         ScrollView {
-            VStack(spacing: 12) {
-                // 数据展示区 (基于真机抓包解析)
-                BMSDataDashboard(frames: ble.receivedFrames, state: ble.latestState, frameCount: ble.validFrameCount)
-
-                // 原始帧开关（内容随外层滚动，不再内嵌固定高度 ScrollView）
-                DisclosureGroup("原始报文 (\(ble.receivedFrames.count)帧)", isExpanded: $showRawData) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if ble.receivedFrames.isEmpty {
-                            Text("(暂无数据帧)").font(.caption).foregroundColor(.secondary)
-                        } else {
-                            ForEach(Array(ble.receivedFrames.enumerated()), id: \.offset) { _, frame in
-                                Text(frame)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .textSelection(.enabled)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .background(Color(uiColor: .secondarySystemBackground).opacity(0.6))
-                    .cornerRadius(8)
+            VStack(spacing: 18) {
+                // 标题区
+                VStack(spacing: 6) {
+                    Text("选择保护板协议")
+                        .font(.system(size: 22, weight: .heavy))
+                        .overlay(Theme.gradBluePurple.mask(Text("选择保护板协议").font(.system(size: 22, weight: .heavy))))
+                        .foregroundColor(.clear)
+                    Text("明唐 B321 · 铁塔天邦达 双协议支持")
+                        .font(.system(size: 12)).foregroundColor(Theme.sub)
                 }
-                .font(.caption)
-                .padding(.horizontal)
+                .padding(.top, 12)
 
-                // 诊断入口：点击后弹出独立窗口
-                Button {
-                    showDiagnostics = true
-                } label: {
-                    HStack {
-                        Image(systemName: "wrench.and.screwdriver")
-                        Text("连接诊断")
-                        Spacer()
-                        if ble.lastError != nil {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundColor(.red)
-                        }
-                        Image(systemName: "chevron.right")
-                            .foregroundColor(Color(UIColor.tertiaryLabel))
+                protocolCard(
+                    icon: "battery.100.bolt", title: "明唐 B321",
+                    desc: "BLE · 命令触发式 · E1/E2 帧 · 20 串",
+                    tags: ["服务 180F / 2A19", "写 stateread", "TLV 解析"],
+                    tint: Theme.cyan,
+                    isScanning: ble.isScanning,
+                    devices: ble.discoveredDevices.map { ScanDevice(id: $0.id, name: $0.name, rssi: $0.rssi) },
+                    scanAction: { ble.isScanning ? ble.stopScanning() : ble.startScanning() },
+                    connectAction: { id in
+                        if let d = ble.discoveredDevices.first(where: { $0.id == id }) { ble.connect(to: d) }
                     }
-                    .font(.subheadline)
-                    .padding()
-                    .background(Color(uiColor: .secondarySystemBackground))
-                    .cornerRadius(10)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal)
+                )
 
-                // 指令发送区
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("发送指令 (HEX 或文本)").font(.caption).foregroundColor(.secondary)
-                    HStack {
-                        TextField("如 5B524541445D 或文本指令", text: $command)
-                            .textFieldStyle(.roundedBorder)
-                            .autocorrectionDisabled()
-                        Button("发送") {
-                            if isHex(command) {
-                                ble.sendHexCommand(command)
-                            } else {
-                                ble.sendCommand(command)
-                            }
-                            command = ""
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(command.isEmpty)
+                protocolCard(
+                    icon: "antenna.radiowaves.left.and.right", title: "铁塔 · 天邦达",
+                    desc: "BLE · 鉴权 + Read 轮询 · V16",
+                    tags: ["服务 0x8900", "写 17B FF 鉴权", "轮询 8902~8909"],
+                    tint: Theme.purple,
+                    isScanning: tower.isScanning,
+                    devices: tower.discovered.map { ScanDevice(id: $0.id, name: $0.name, rssi: $0.rssi) },
+                    scanAction: { tower.isScanning ? tower.stopScan() : tower.startScan() },
+                    connectAction: { id in
+                        if let d = tower.discovered.first(where: { $0.id == id }) { tower.connect(to: d) }
                     }
-                    HStack {
-                        Button("重新读取数据") { ble.reconnectNow() }
-                            .buttonStyle(.bordered)
-                        Button("读参数") { ble.requestSettingData() }
-                            .buttonStyle(.bordered)
-                        Text("无数据时手动重发 stateread").font(.caption2).foregroundColor(.secondary)
-                    }
+                )
+
+                // 说明
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("使用提示").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.txt)
+                    Text("• 打开保护板电源，靠近 iPhone\n• 明唐板广播名如 B321B…，铁塔板含 GZPH/SZHL 等前缀\n• 连接后自动读取，约 3~6 秒刷新一次")
+                        .font(.system(size: 11)).foregroundColor(Theme.sub)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding()
-                .background(Color(uiColor: .secondarySystemBackground))
-                .cornerRadius(10)
-                .padding(.horizontal)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .glassCard()
             }
-            .padding(.top)
-        }
-        .sheet(isPresented: $showDiagnostics) {
-            DiagnosticView()
-                .environmentObject(ble)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 30)
         }
     }
 
-    private func isHex(_ s: String) -> Bool {
-        guard s.count % 2 == 0, !s.isEmpty else { return false }
-        return s.allSatisfy { $0.isHexDigit }
+    private func protocolCard(
+        icon: String, title: String, desc: String, tags: [String], tint: Color,
+        isScanning: Bool, devices: [ScanDevice],
+        scanAction: @escaping () -> Void,
+        connectAction: @escaping (UUID) -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundColor(tint)
+                    .frame(width: 42, height: 42)
+                    .background(tint.opacity(0.12))
+                    .cornerRadius(12)
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(tint.opacity(0.3), lineWidth: 1))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.system(size: 15, weight: .bold)).foregroundColor(Theme.txt)
+                    Text(desc).font(.system(size: 10)).foregroundColor(Theme.sub)
+                }
+                Spacer()
+                HStack(spacing: 4) {
+                    Circle().fill(isScanning ? Theme.green : Theme.dim).frame(width: 6, height: 6)
+                    Text(isScanning ? "扫描中" : "就绪").font(.system(size: 10)).foregroundColor(isScanning ? Theme.green : Theme.dim)
+                }
+            }
+            HStack(spacing: 6) {
+                ForEach(tags, id: \.self) { t in
+                    Text(t).font(.system(size: 9)).foregroundColor(Theme.sub)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(Color.black.opacity(0.25)).cornerRadius(7)
+                }
+            }
+            Button {
+                scanAction()
+            } label: {
+                HStack {
+                    Image(systemName: isScanning ? "stop.circle" : "waveform")
+                    Text(isScanning ? "停止扫描" : "扫描设备")
+                }
+                .font(.system(size: 12, weight: .bold))
+                .frame(maxWidth: .infinity).padding(.vertical, 10)
+                .background(Theme.gradBluePurple).cornerRadius(11)
+                .foregroundColor(.white)
+            }
+            if !devices.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(devices) { item in
+                        Button { connectAction(item.id) } label: {
+                            HStack {
+                                Image(systemName: "battery.100").foregroundColor(tint)
+                                Text(item.name).font(.system(size: 12)).foregroundColor(Theme.txt)
+                                Spacer()
+                                Text("\(item.rssi) dBm").font(.system(size: 10)).foregroundColor(Theme.dim)
+                                Image(systemName: "chevron.right").foregroundColor(Theme.dim)
+                            }
+                            .padding(.vertical, 9)
+                        }
+                        Divider().background(Theme.line)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .glassCard(tint: tint)
+    }
+}
+
+// MARK: - 明唐 B321 主视图（五页 Tab）
+struct BMSMainView: View {
+    @EnvironmentObject var ble: BLEManager
+    @Binding var showDiagnostics: Bool
+    @State private var tab = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 连接条
+            connBar(name: ble.connectedDevice?.name ?? "B321", proto: "明唐 B321",
+                    detail: String(format: "%.2fV", ble.latestState.packVoltage),
+                    soc: "\(Int(ble.latestState.soc))%", tint: Theme.cyan,
+                    onDiag: { showDiagnostics = true })
+
+            TabView(selection: $tab) {
+                BMSStatusPage().tag(0)
+                BMSCellsPage().tag(1)
+                BMSStatsPage().tag(2)
+                BMSControlPage().tag(3)
+                BMSDevicePage(showDiagnostics: $showDiagnostics).tag(4)
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+
+            // 底部导航
+            bottomBar
+        }
+    }
+
+    private var bottomBar: some View {
+        HStack {
+            tabIcon("bolt.fill", "状态", 0, tab)
+            tabIcon("square.grid.3x3.fill", "电芯", 1, tab)
+            tabIcon("chart.bar.fill", "统计", 2, tab)
+            tabIcon("switch.2", "控制", 3, tab)
+            tabIcon("antenna.radiowaves.left.and.right", "设备", 4, tab)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 10)
+        .background(Color.black.opacity(0.55))
+        .overlay(Rectangle().frame(height: 1).foregroundColor(Theme.line), alignment: .top)
+    }
+
+    private func tabIcon(_ icon: String, _ label: String, _ idx: Int, _ current: Int) -> some View {
+        Button { tab = idx } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 18))
+                Text(label).font(.system(size: 9))
+            }
+            .foregroundColor(idx == current ? Theme.cyan : Theme.dim)
+            .frame(maxWidth: .infinity)
+            .overlay(
+                RoundedRectangle(cornerRadius: 2).fill(Theme.gradCyanGreen)
+                    .frame(width: 24, height: 3)
+                    .offset(y: -14).opacity(idx == current ? 1 : 0)
+            )
+        }
+    }
+}
+
+// MARK: - 通用连接条
+func connBar(name: String, proto: String, detail: String, soc: String, tint: Color, onDiag: @escaping () -> Void) -> some View {
+    HStack(spacing: 8) {
+        Circle().fill(Theme.green).frame(width: 7, height: 7)
+            .shadow(color: Theme.green, radius: 4)
+        Text("已连接 · \(name)").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.txt)
+        Spacer()
+        Text("\(detail) ▪ \(soc)").font(.system(size: 10)).foregroundColor(Theme.sub)
+        Button { onDiag() } label: {
+            Image(systemName: "wrench.and.screwdriver").foregroundColor(tint)
+        }
+    }
+    .padding(.horizontal, 14).padding(.vertical, 9)
+    .background(LinearGradient(colors: [Theme.green.opacity(0.14), tint.opacity(0.08)], startPoint: .leading, endPoint: .trailing))
+    .overlay(RoundedRectangle(cornerRadius: 0).stroke(Theme.green.opacity(0.25), lineWidth: 0.5))
+}
+
+// MARK: ============ 页面1：状态 ============
+struct BMSStatusPage: View {
+    @EnvironmentObject var ble: BLEManager
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                let st = ble.latestState
+                // 英雄卡
+                heroCard(st: st)
+
+                // SOC 环 + 容量
+                socCard(st: st)
+
+                // 关键指标
+                SectionTitle(title: "关键指标", trailing: "实时刷新 3s")
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                    metricCard("保护板温度", st.temperature > 0 ? String(format: "%.1f℃", st.temperature) : "—",
+                               icon: "thermometer", tint: Theme.amber)
+                    let t2 = st.temperatures.count > 1 ? st.temperatures[1] : 0
+                    metricCard("电池温度2", t2 != 0 ? String(format: "%.1f℃", t2) : "—",
+                               icon: "thermometer", tint: Theme.cyan)
+                    metricCard("标称容量", st.fullCapacity > 0 ? String(format: "%.1fAh", st.fullCapacity) : "—",
+                               icon: "battery.100", tint: Theme.purple)
+                    metricCard("电池类型", st.cellCount > 0 ? "三元·\(st.cellCount)S" : "—",
+                               icon: "bolt.fill", tint: Theme.green)
+                }
+
+                // 保护状态
+                SectionTitle(title: "保护状态", trailing: "全部正常")
+                statusList(st: st)
+
+                // 设备信息
+                SectionTitle(title: "设备信息")
+                deviceInfoCard(st: st)
+            }
+            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 30)
+        }
+    }
+
+    private func heroCard(st: BMSState) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("PACK VOLTAGE · 总电压").font(.system(size: 10)).foregroundColor(Color(white: 0.7))
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(st.packVoltage > 0 ? String(format: "%.2f", st.packVoltage) : "--.--")
+                    .font(.system(size: 44, weight: .heavy))
+                    .overlay(Theme.gradHeroText.mask(Text(st.packVoltage > 0 ? String(format: "%.2f", st.packVoltage) : "--.--").font(.system(size: 44, weight: .heavy))))
+                    .foregroundColor(.clear)
+                Text("V").font(.system(size: 17, weight: .semibold)).foregroundColor(Color(red: 0.561, green: 0.847, blue: 1.0))
+            }
+            HStack(spacing: 8) {
+                heroPill("充电电流", String(format: "%.2f A", st.chargeCurrent))
+                heroPill("放电电流", String(format: "%.2f A", st.dischargeCurrent))
+                heroPill("循环次数", st.cycleCount > 0 ? "\(st.cycleCount) 次" : "—")
+            }
+        }
+        .padding(18)
+        .background(Theme.gradHero)
+        .cornerRadius(22)
+        .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color(red: 0.51, green: 0.667, blue: 1.0).opacity(0.22), lineWidth: 1))
+    }
+
+    private func heroPill(_ k: String, _ v: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(k).font(.system(size: 9)).foregroundColor(Theme.sub)
+            Text(v).font(.system(size: 13, weight: .bold)).foregroundColor(Theme.txt)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(9)
+        .background(Color.black.opacity(0.3)).cornerRadius(12)
+    }
+
+    private func socCard(st: BMSState) -> some View {
+        HStack(spacing: 16) {
+            SOCRing(value: st.soc)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(String(format: "%.1f", st.remainingCapacity)).font(.system(size: 16, weight: .bold)).foregroundColor(Theme.txt)
+                    Text("Ah").font(.system(size: 10)).foregroundColor(Theme.sub)
+                    Text("/ \(String(format: "%.1f", st.fullCapacity)) Ah").font(.system(size: 10)).foregroundColor(Theme.dim)
+                }
+                // 容量进度条
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.08))
+                        Capsule().fill(Theme.gradCyanGreen)
+                            .frame(width: g.size.width * CGFloat(min(st.soc, 100) / 100))
+                    }
+                }
+                .frame(height: 8)
+                HStack {
+                    Text("三元锂 · \(st.cellCount) 串").font(.system(size: 10)).foregroundColor(Theme.sub)
+                    Spacer()
+                    Text("压差 \(String(format: "%d", Int(st.cellDelta)))mV").font(.system(size: 10)).foregroundColor(Theme.dim)
+                }
+            }
+        }
+        .padding(14)
+        .glassCard()
+    }
+
+    private func metricCard(_ k: String, _ v: String, icon: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(k).font(.system(size: 10)).foregroundColor(Theme.sub)
+                Spacer()
+                Image(systemName: icon).font(.system(size: 12)).foregroundColor(tint)
+            }
+            Text(v).font(.system(size: 18, weight: .bold)).foregroundColor(tint)
+        }
+        .padding(12)
+        .glassCard()
+    }
+
+    private func statusList(st: BMSState) -> some View {
+        VStack(spacing: 0) {
+            statusRow("报警信息", "暂无", .ok)
+            statusRow("短路保护", "正常", .ok)
+            statusRow("充电 / 放电保护", st.chargeSwitch && st.dischargeSwitch ? "正常 / 正常" : "已关断", st.chargeSwitch && st.dischargeSwitch ? .ok : .warn)
+            statusRow("温度探头", "\(st.temperatures.count) 路", .off)
+        }
+        .glassCard()
+    }
+
+    private enum Badge { case ok, warn, off }
+    private func statusRow(_ k: String, _ v: String, _ b: Badge) -> some View {
+        HStack {
+            Text(k).font(.system(size: 11)).foregroundColor(Theme.sub)
+            Spacer()
+            Text(v).font(.system(size: 10, weight: .bold)).foregroundColor(
+                b == .ok ? Theme.green : b == .warn ? Theme.amber : Theme.dim
+            )
+            .padding(.horizontal, 9).padding(.vertical, 3)
+            .background((b == .ok ? Theme.green : b == .warn ? Theme.amber : Theme.dim).opacity(0.13))
+            .cornerRadius(12)
+        }
+        .padding(.horizontal, 13).padding(.vertical, 9)
+    }
+
+    private func deviceInfoCard(st: BMSState) -> some View {
+        VStack(spacing: 0) {
+            infoRow("设备 ID", st.deviceId.isEmpty ? "—" : st.deviceId)
+            infoRow("IMEI", st.imei.isEmpty ? "—" : st.imei)
+            infoRow("固件版本", st.firmware.isEmpty ? "—" : st.firmware)
+        }
+        .glassCard()
+    }
+    private func infoRow(_ k: String, _ v: String) -> some View {
+        HStack {
+            Text(k).font(.system(size: 11)).foregroundColor(Theme.sub).frame(width: 76, alignment: .leading)
+            Text(v).font(.system(size: 10)).foregroundColor(Theme.txt).lineLimit(1).textSelection(.enabled)
+            Spacer()
+        }
+        .padding(.horizontal, 13).padding(.vertical, 9)
+    }
+}
+
+// MARK: ============ 页面2：电芯 ============
+struct BMSCellsPage: View {
+    @EnvironmentObject var ble: BLEManager
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                let st = ble.latestState
+                let cells = st.cellVoltages
+                SectionTitle(title: "单体电压详情", trailing: "\(st.cellCount) 串")
+
+                HStack(spacing: 8) {
+                    cellStat("最高电压", cells.max() ?? st.cellMaxmV, .green)
+                    cellStat("最低电压", cells.min() ?? st.cellMinmV, .red)
+                    cellStat("最大压差", st.cellDelta, .cyan)
+                }
+
+                if !cells.isEmpty {
+                    let maxV = cells.max() ?? 0
+                    let minV = cells.min() ?? 0
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                        ForEach(Array(cells.enumerated()), id: \.offset) { idx, v in
+                            cellTile(index: idx + 1, value: v, isMax: v == maxV, isMin: v == minV, maxV: maxV)
+                        }
+                    }
+                } else {
+                    emptyHint("等待电芯数据…")
+                }
+
+                SectionTitle(title: "厂商信息")
+                VStack(spacing: 0) {
+                    infoRow("厂商编码", st.modelCode.isEmpty ? "—" : String(st.modelCode.prefix(24)))
+                    infoRow("版本号", st.firmware.isEmpty ? "—" : String(st.firmware.prefix(24)))
+                }
+                .glassCard()
+            }
+            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 30)
+        }
+    }
+
+    private func cellStat(_ k: String, _ v: Double, _ tint: Color) -> some View {
+        VStack(spacing: 4) {
+            Text(k).font(.system(size: 10)).foregroundColor(Theme.sub)
+            Text(String(format: "%.3f V", v / 1000)).font(.system(size: 15, weight: .bold)).foregroundColor(tint)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 11)
+        .glassCard()
+    }
+
+    private func cellTile(index: Int, value: Double, isMax: Bool, isMin: Bool, maxV: Double) -> some View {
+        let tint: Color = isMax ? Theme.green : isMin ? Theme.red : Theme.txt
+        let ratio = maxV > 0 ? value / maxV : 0
+        return VStack(spacing: 3) {
+            Text(String(format: "%02d", index)).font(.system(size: 9)).foregroundColor(Theme.sub)
+            Text(String(format: "%.3f", value / 1000)).font(.system(size: 11, weight: .bold)).foregroundColor(tint)
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.08))
+                    Capsule().fill(isMax ? Theme.gradCyanGreen : LinearGradient(colors: [Theme.blue, Theme.cyan], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: g.size.width * CGFloat(max(0.3, ratio)))
+                }
+            }
+            .frame(height: 4)
+        }
+        .padding(.vertical, 9).padding(.horizontal, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 11)
+                .fill(LinearGradient(colors: [Theme.panel2, Theme.panel], startPoint: .top, endPoint: .bottom))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11)
+                .stroke(tint.opacity(isMax || isMin ? 0.5 : 0.12), lineWidth: isMax || isMin ? 1.2 : 0.6)
+        )
+    }
+
+    private func infoRow(_ k: String, _ v: String) -> some View {
+        HStack {
+            Text(k).font(.system(size: 11)).foregroundColor(Theme.sub).frame(width: 76, alignment: .leading)
+            Text(v).font(.system(size: 10)).foregroundColor(Theme.txt).lineLimit(1).textSelection(.enabled)
+            Spacer()
+        }
+        .padding(.horizontal, 13).padding(.vertical, 9)
+    }
+
+    private func emptyHint(_ t: String) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: "square.grid.3x3").font(.system(size: 30)).foregroundColor(Theme.dim)
+            Text(t).font(.system(size: 12)).foregroundColor(Theme.sub)
+        }
+        .frame(maxWidth: .infinity).padding(40)
+        .glassCard()
+    }
+}
+
+// MARK: ============ 页面3：统计 ============
+struct BMSStatsPage: View {
+    @EnvironmentObject var ble: BLEManager
+
+    // 故障项：从 rawFields/faultCounters 里按 tag 取值，映射成名称
+    private let faultDefs: [(UInt8, String, Color)] = [
+        (0x14, "单体过压", Theme.red), (0x13, "单体欠压", Theme.amber),
+        (0x15, "整体过压", Theme.amber), (0x16, "整体欠压", Theme.purple),
+        (0x08, "充电保护", Theme.red), (0x09, "放电保护", Theme.amber),
+        (0x0B, "充电过流", Theme.purple), (0x0C, "放电过流", Theme.purple),
+        (0x0E, "过温/低温", Theme.purple), (0x10, "短路保护", Theme.purple)
+    ]
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                let st = ble.latestState
+                SectionTitle(title: "故障 / 保护统计", trailing: "实时")
+
+                VStack(spacing: 10) {
+                    ForEach(Array(faultDefs.enumerated()), id: \.offset) { _, def in
+                        let (tag, name, tint) = def
+                        let cnt = st.faultCounters.first(where: { $0.id == tag })?.value ?? 0
+                        faultRow(name: name, count: Int(cnt), tint: tint)
+                    }
+                }
+                .padding(14)
+                .glassCard()
+
+                SectionTitle(title: "健康度评估")
+                HStack(spacing: 10) {
+                    healthCard("电芯一致性", st.cellDelta < 30 ? "优秀" : st.cellDelta < 100 ? "良好" : "一般", .green)
+                    healthCard("压差", "\(Int(st.cellDelta))mV", .cyan)
+                }
+            }
+            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 30)
+        }
+    }
+
+    private func faultRow(name: String, count: Int, tint: Color) -> some View {
+        HStack(spacing: 8) {
+            Text(name).font(.system(size: 10)).foregroundColor(Theme.sub).frame(width: 64, alignment: .leading)
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.06))
+                    if count > 0 {
+                        Capsule().fill(LinearGradient(colors: [tint, tint.opacity(0.6)], startPoint: .leading, endPoint: .trailing))
+                            .frame(width: max(4, g.size.width * CGFloat(min(Double(count) / 60.0, 1.0))))
+                    }
+                }
+            }
+            .frame(height: 8)
+            Text("\(count)").font(.system(size: 10, weight: .bold)).foregroundColor(tint).frame(width: 26, alignment: .trailing)
+        }
+    }
+
+    private func healthCard(_ k: String, _ v: String, _ tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(k).font(.system(size: 10)).foregroundColor(Theme.sub)
+                Spacer()
+                Image(systemName: "checkmark.circle.fill").foregroundColor(tint).font(.system(size: 13))
+            }
+            Text(v).font(.system(size: 19, weight: .bold)).foregroundColor(tint)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(13)
+        .glassCard()
+    }
+}
+
+// MARK: ============ 页面4：控制 ============
+struct BMSControlPage: View {
+    @EnvironmentObject var ble: BLEManager
+    @State private var capacity = "60000"
+    @State private var apn = ""
+    @State private var confirmAction: ConfirmAction?
+
+    enum ConfirmAction: Identifiable {
+        case charge, discharge, restart, hardRestart, reset
+        var id: Int { hashValue }
+        var title: String {
+            switch self {
+            case .charge: return "切换充电开关？"
+            case .discharge: return "切换放电开关？"
+            case .restart: return "重启保护板？"
+            case .hardRestart: return "硬重启保护板？"
+            case .reset: return "恢复出厂设置？"
+            }
+        }
+        var msg: String {
+            switch self {
+            case .charge: return "这将改变充电 MOS 管状态，请确认。"
+            case .discharge: return "这将改变放电 MOS 管状态，请确认。"
+            case .restart: return "设备将短暂重启，连接会中断。"
+            case .hardRestart: return "设备将硬重启，连接会中断。"
+            case .reset: return "⚠️ 将清除所有参数设置，不可恢复！"
+            }
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                SectionTitle(title: "开关控制", trailing: "需二次确认")
+                switchRow("充电开关", "CHARGE MOSFET", ble.latestState.chargeSwitch) { confirmAction = .charge }
+                switchRow("放电开关", "DISCHARGE MOSFET", ble.latestState.dischargeSwitch) { confirmAction = .discharge }
+
+                SectionTitle(title: "系统操作")
+                HStack(spacing: 10) {
+                    actionButton("系统重启", "arrow.clockwise", Theme.blue) { confirmAction = .restart }
+                    actionButton("硬重启", "bolt.heart", Theme.purple) { confirmAction = .hardRestart }
+                }
+
+                SectionTitle(title: "参数设置")
+                inputRow("标称容量 (mAh)", text: $capacity) {
+                    if let v = Int(capacity), v > 0 { ble.setCapacity(mah: v) }
+                }
+                inputRow("设置 APN", text: $apn, placeholder: "输入要设置的 APN") {
+                    if !apn.isEmpty { ble.setAPN(apn) }
+                }
+
+                SectionTitle(title: "其它命令")
+                HStack(spacing: 8) {
+                    ghostButton("定位", "location.fill") { ble.locate() }
+                    ghostButton("网络", "network") { ble.sendCommand("textcmdnet") }
+                    ghostButton("对时", "clock.fill") { ble.timeSync() }
+                }
+
+                Text("⚠️ 控制命令会真实下发到保护板，请谨慎操作。")
+                    .font(.system(size: 10)).foregroundColor(Theme.amber)
+                    .frame(maxWidth: .infinity).padding(.top, 4)
+            }
+            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 30)
+        }
+        .alert(item: $confirmAction) { action in
+            Alert(
+                title: Text(action.title), message: Text(action.msg),
+                primaryButton: .destructive(Text("确认")) { execute(action) },
+                secondaryButton: .cancel(Text("取消"))
+            )
+        }
+    }
+
+    private func execute(_ a: ConfirmAction) {
+        switch a {
+        case .charge: ble.setCharge(!ble.latestState.chargeSwitch)
+        case .discharge: ble.setDischarge(!ble.latestState.dischargeSwitch)
+        case .restart: ble.softRestart()
+        case .hardRestart: ble.hardRestart()
+        case .reset: ble.resetFactory()
+        }
+    }
+
+    private func switchRow(_ k: String, _ sub: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(k).font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.txt)
+                Text(sub).font(.system(size: 9)).foregroundColor(Theme.dim)
+            }
+            Spacer()
+            Button { action() } label: { NeonToggle(on: .constant(on)) }
+        }
+        .padding(13).glassCard()
+    }
+
+    private func actionButton(_ t: String, _ icon: String, _ tint: Color, _ action: @escaping () -> Void) -> some View {
+        Button { action() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                Text(t).font(.system(size: 12, weight: .bold))
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 12)
+            .background(LinearGradient(colors: [tint, tint.opacity(0.7)], startPoint: .leading, endPoint: .trailing))
+            .foregroundColor(.white).cornerRadius(12)
+        }
+    }
+
+    private func inputRow(_ label: String, text: Binding<String>, placeholder: String? = nil, send: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(.system(size: 10)).foregroundColor(Theme.sub)
+            HStack(spacing: 8) {
+                TextField(placeholder ?? "", text: text)
+                    .textFieldStyle(.plain)
+                    .keyboardType(.numberPad)
+                    .foregroundColor(Theme.txt)
+                    .padding(10).background(Color.black.opacity(0.3)).cornerRadius(10)
+                Button { send() } label: {
+                    Text("下发").font(.system(size: 11, weight: .bold)).foregroundColor(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(Theme.gradBluePurple).cornerRadius(10)
+                }
+            }
+        }
+    }
+
+    private func ghostButton(_ t: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button { action() } label: {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                Text(t).font(.system(size: 11, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 11)
+            .background(Theme.panel2).foregroundColor(Theme.txt)
+            .cornerRadius(11).overlay(RoundedRectangle(cornerRadius: 11).stroke(Theme.line, lineWidth: 1))
+        }
+    }
+}
+
+// MARK: ============ 页面5：设备 ============
+struct BMSDevicePage: View {
+    @EnvironmentObject var ble: BLEManager
+    @EnvironmentObject var tower: TowerBLEManager
+    @Binding var showDiagnostics: Bool
+    @State private var autoReconnect = true
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                SectionTitle(title: "支持的保护板协议")
+                protoCard(icon: "battery.100.bolt", title: "明唐 B321",
+                          desc: "BLE · 命令触发式 · E1/E2 帧",
+                          tags: ["服务 180F / 2A19", "写 stateread", "TLV 解析", "\(ble.latestState.cellCount) 串"],
+                          tint: Theme.cyan, connected: ble.connectedDevice != nil)
+                protoCard(icon: "antenna.radiowaves.left.and.right", title: "铁塔 · 天邦达",
+                          desc: "BLE · 鉴权 + Read 轮询 · V16",
+                          tags: ["服务 0x8900", "写 17B FF 鉴权", "轮询 8902~8909"],
+                          tint: Theme.purple, connected: tower.connected != nil)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("铁塔 V16 接入流程").font(.system(size: 11, weight: .bold)).foregroundColor(Theme.txt)
+                    flowStep(1, "扫描白名单 GZPH / SZHL / LKLK / LDTY / HBB1")
+                    flowStep(2, "向 0x8901 写 17 字节 0xFF 完成鉴权")
+                    flowStep(3, "每 500ms 轮询 0x8902~0x8909 读特征")
+                    flowStep(4, "帧头 0x0B/0x01 识别 + 多帧聚合电芯")
+                }
+                .padding(14).glassCard(tint: Theme.purple)
+
+                SectionTitle(title: "扫描设置")
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("自动重连").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.txt)
+                        Text("断线后自动恢复").font(.system(size: 9)).foregroundColor(Theme.dim)
+                    }
+                    Spacer()
+                    NeonToggle(on: $autoReconnect)
+                }
+                .padding(13).glassCard()
+
+                HStack(spacing: 10) {
+                    Button { ble.disconnect(); tower.disconnect() } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                            Text("断开重扫").font(.system(size: 12, weight: .bold))
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 12)
+                        .background(Theme.gradBluePurple).foregroundColor(.white).cornerRadius(12)
+                    }
+                    Button { showDiagnostics = true } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.text.magnifyingglass")
+                            Text("诊断").font(.system(size: 12, weight: .bold))
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 12)
+                        .background(Theme.panel2).foregroundColor(Theme.txt).cornerRadius(12)
+                    }
+                }
+            }
+            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 30)
+        }
+    }
+
+    private func protoCard(icon: String, title: String, desc: String, tags: [String], tint: Color, connected: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 11) {
+                Image(systemName: icon).font(.system(size: 18)).foregroundColor(tint)
+                    .frame(width: 38, height: 38).background(tint.opacity(0.12)).cornerRadius(11)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 13, weight: .bold)).foregroundColor(Theme.txt)
+                    Text(desc).font(.system(size: 9)).foregroundColor(Theme.sub)
+                }
+                Spacer()
+                Text(connected ? "已连接" : "待机").font(.system(size: 9, weight: .bold))
+                    .foregroundColor(connected ? Theme.green : Theme.dim)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background((connected ? Theme.green : Theme.dim).opacity(0.14)).cornerRadius(10)
+            }
+            HStack(spacing: 6) {
+                ForEach(tags, id: \.self) { t in
+                    Text(t).font(.system(size: 9)).foregroundColor(Theme.sub)
+                        .padding(.horizontal, 7).padding(.vertical, 4)
+                        .background(Color.black.opacity(0.25)).cornerRadius(6)
+                }
+            }
+        }
+        .padding(13).glassCard(tint: tint)
+    }
+
+    private func flowStep(_ n: Int, _ t: String) -> some View {
+        HStack(spacing: 8) {
+            Text("\(n)").font(.system(size: 9, weight: .bold)).foregroundColor(Theme.purple)
+                .frame(width: 18, height: 18).background(Theme.purple.opacity(0.2)).clipShape(Circle())
+            Text(t).font(.system(size: 10)).foregroundColor(Color(white: 0.8))
+        }
+    }
+}
+
+// MARK: ============ 铁塔主视图（复用五页结构，数据源换成 tower） ============
+struct TowerMainView: View {
+    @EnvironmentObject var tower: TowerBLEManager
+    @Binding var showDiagnostics: Bool
+    @State private var tab = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            connBar(name: tower.connected?.name ?? "铁塔", proto: "铁塔天邦达",
+                    detail: String(format: "%.2fV", tower.data.packVoltage),
+                    soc: "\(Int(tower.data.soc))%", tint: Theme.purple,
+                    onDiag: { showDiagnostics = true })
+            TabView(selection: $tab) {
+                TowerStatusPage().tag(0)
+                TowerCellsPage().tag(1)
+                TowerStatsPage().tag(2)
+                TowerDevicePage(showDiagnostics: $showDiagnostics).tag(4)
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            HStack {
+                towerTab("bolt.fill", "状态", 0)
+                towerTab("square.grid.3x3.fill", "电芯", 1)
+                towerTab("chart.bar.fill", "统计", 2)
+                towerTab("antenna.radiowaves.left.and.right", "设备", 4)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 10)
+            .background(Color.black.opacity(0.55))
+        }
+    }
+
+    private func towerTab(_ icon: String, _ label: String, _ idx: Int) -> some View {
+        Button { tab = idx } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 18))
+                Text(label).font(.system(size: 9))
+            }
+            .foregroundColor(idx == tab ? Theme.purple : Theme.dim).frame(maxWidth: .infinity)
+        }
+    }
+}
+
+struct TowerStatusPage: View {
+    @EnvironmentObject var tower: TowerBLEManager
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                let d = tower.data
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("PACK VOLTAGE · 总电压").font(.system(size: 10)).foregroundColor(Color(white: 0.7))
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text(String(format: "%.2f", d.packVoltage)).font(.system(size: 44, weight: .heavy))
+                            .overlay(Theme.gradHeroText.mask(Text(String(format: "%.2f", d.packVoltage)).font(.system(size: 44, weight: .heavy))))
+                            .foregroundColor(.clear)
+                        Text("V").font(.system(size: 17)).foregroundColor(Color(red: 0.561, green: 0.847, blue: 1.0))
+                    }
+                    HStack(spacing: 8) {
+                        twPill("电流", String(format: "%.2f A", d.current))
+                        twPill("串数", d.cellCount > 0 ? "\(d.cellCount) S" : "—")
+                        twPill("轮询", "\(tower.pollCount)")
+                    }
+                }
+                .padding(18).background(Theme.gradHero).cornerRadius(22)
+                .overlay(RoundedRectangle(cornerRadius: 22).stroke(Theme.purple.opacity(0.3), lineWidth: 1))
+
+                HStack(spacing: 16) {
+                    SOCRing(value: d.soc)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(String(format: "%.2f / %.2f Ah", d.remainingCapacity, d.fullCapacity))
+                            .font(.system(size: 15, weight: .bold)).foregroundColor(Theme.txt)
+                        GeometryReader { g in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.08))
+                                Capsule().fill(Theme.gradCyanGreen).frame(width: g.size.width * CGFloat(min(d.soc, 100)/100))
+                            }
+                        }.frame(height: 8)
+                        HStack {
+                            Text(d.temperature != 0 ? String(format: "%.0f℃", d.temperature) : "温度 —")
+                                .font(.system(size: 10)).foregroundColor(Theme.sub)
+                            Spacer()
+                            Text("8909:\(d.frame8909) 8902:\(d.frame8902)")
+                                .font(.system(size: 9)).foregroundColor(Theme.dim)
+                        }
+                    }
+                }.padding(14).glassCard()
+
+                SectionTitle(title: "鉴权状态")
+                HStack {
+                    Circle().fill(tower.authenticated ? Theme.green : Theme.amber).frame(width: 8, height: 8)
+                    Text(tower.authenticated ? "已鉴权 · \(tower.connState.rawValue)" : "鉴权中…")
+                        .font(.system(size: 11)).foregroundColor(Theme.txt)
+                    Spacer()
+                }.padding(13).glassCard()
+            }
+            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 30)
+        }
+    }
+    private func twPill(_ k: String, _ v: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(k).font(.system(size: 9)).foregroundColor(Theme.sub)
+            Text(v).font(.system(size: 13, weight: .bold)).foregroundColor(Theme.txt)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(9)
+        .background(Color.black.opacity(0.3)).cornerRadius(12)
+    }
+}
+
+struct TowerCellsPage: View {
+    @EnvironmentObject var tower: TowerBLEManager
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                let cells = tower.data.cellVoltages
+                SectionTitle(title: "单体电压详情", trailing: "\(tower.data.cellCount) 串")
+                HStack(spacing: 8) {
+                    towerCellStat("最高", cells.max() ?? tower.data.cellMaxmV, .green)
+                    towerCellStat("最低", cells.min() ?? tower.data.cellMinmV, .red)
+                    towerCellStat("压差", tower.data.cellDeltaValue, .cyan)
+                }
+                if !cells.isEmpty {
+                    let maxV = cells.max() ?? 0
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                        ForEach(Array(cells.enumerated()), id: \.offset) { idx, v in
+                            VStack(spacing: 3) {
+                                Text(String(format: "%02d", idx+1)).font(.system(size: 9)).foregroundColor(Theme.sub)
+                                Text(String(format: "%.3f", v/1000)).font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(v == maxV ? Theme.green : Theme.txt)
+                            }.padding(.vertical, 9).frame(maxWidth: .infinity).glassCard()
+                        }
+                    }
+                } else {
+                    Text("等待电芯数据…").font(.system(size: 12)).foregroundColor(Theme.sub).padding(40)
+                }
+            }
+            .padding(.horizontal, 16).padding(.top, 12)
+        }
+    }
+    private func towerCellStat(_ k: String, _ v: Double, _ t: Color) -> some View {
+        VStack(spacing: 4) {
+            Text(k).font(.system(size: 10)).foregroundColor(Theme.sub)
+            Text(String(format: "%.3f V", v/1000)).font(.system(size: 15, weight: .bold)).foregroundColor(t)
+        }.frame(maxWidth: .infinity).padding(.vertical, 11).glassCard()
+    }
+}
+
+struct TowerStatsPage: View {
+    @EnvironmentObject var tower: TowerBLEManager
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                SectionTitle(title: "运行状态")
+                VStack(spacing: 0) {
+                    twInfo("数据帧 8909", "\(tower.data.frame8909)")
+                    twInfo("数据帧 8902", "\(tower.data.frame8902)")
+                    twInfo("电芯帧", "\(tower.data.frameCells)")
+                    twInfo("轮询次数", "\(tower.pollCount)")
+                    twInfo("帧头识别", "0x0B / 0x01 / 无头")
+                }.glassCard()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("协议说明").font(.system(size: 11, weight: .bold)).foregroundColor(Theme.txt)
+                    Text("V16 天邦达协议采用 Read 轮询（CCCD 有 bug），鉴权后每 500ms 读取一个特征。全大端、无 CRC，靠帧头 0x0B/0x01 与值域校验识别三类帧。待机帧自动过滤。")
+                        .font(.system(size: 10)).foregroundColor(Theme.sub).fixedSize(horizontal: false, vertical: true)
+                }.padding(14).glassCard()
+            }
+            .padding(.horizontal, 16).padding(.top, 12)
+        }
+    }
+    private func twInfo(_ k: String, _ v: String) -> some View {
+        HStack {
+            Text(k).font(.system(size: 11)).foregroundColor(Theme.sub)
+            Spacer()
+            Text(v).font(.system(size: 11, weight: .semibold)).foregroundColor(Theme.txt)
+        }.padding(.horizontal, 13).padding(.vertical, 10)
+    }
+}
+
+struct TowerDevicePage: View {
+    @EnvironmentObject var tower: TowerBLEManager
+    @Binding var showDiagnostics: Bool
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                SectionTitle(title: "设备信息")
+                VStack(spacing: 0) {
+                    twInfo("设备名", tower.connected?.name ?? "—")
+                    twInfo("协议", "铁塔天邦达 V16")
+                    twInfo("连接状态", tower.connState.rawValue)
+                    twInfo("鉴权", tower.authenticated ? "已完成" : "未完成")
+                }.glassCard(tint: Theme.purple)
+                Button { showDiagnostics = true } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.text.magnifyingglass")
+                        Text("诊断日志").font(.system(size: 12, weight: .bold))
+                    }.frame(maxWidth: .infinity).padding(.vertical, 12)
+                    .background(Theme.panel2).foregroundColor(Theme.txt).cornerRadius(12)
+                }
+            }
+            .padding(.horizontal, 16).padding(.top, 12)
+        }
+    }
+    private func twInfo(_ k: String, _ v: String) -> some View {
+        HStack {
+            Text(k).font(.system(size: 11)).foregroundColor(Theme.sub).frame(width: 80, alignment: .leading)
+            Text(v).font(.system(size: 11)).foregroundColor(Theme.txt).lineLimit(1)
+            Spacer()
+        }.padding(.horizontal, 13).padding(.vertical, 10)
     }
 }
 
 // MARK: - 独立诊断窗口
 struct DiagnosticView: View {
     @EnvironmentObject var ble: BLEManager
+    @EnvironmentObject var tower: TowerBLEManager
     @Environment(\.presentationMode) var presentationMode
 
     var body: some View {
         NavigationView {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    section("连接概览") {
-                        diagRow("连接状态", ble.connectionState.rawValue)
-                        diagRow("通知订阅", ble.notifySubscribed ? "✅ 已开启" : "❌ 未开启")
-                        diagRow("设备", ble.connectedDevice?.name ?? "(未连接)")
-                        diagRow("收到分片数", "\(ble.rawChunks.count)")
-                        diagRow("完成帧数", "\(ble.receivedFrames.count)")
-                        diagRow("当前缓冲", ble.pendingBuffer.isEmpty ? "(空)" : "\(ble.pendingBuffer.count) 字符: \(ble.pendingBuffer)")
-                        if let err = ble.lastError {
-                            HStack(alignment: .top) {
-                                Text("错误").foregroundColor(.secondary).frame(width: 76, alignment: .leading)
-                                Text(err).foregroundColor(.red).textSelection(.enabled)
-                                Spacer()
-                            }
-                            .font(.caption)
+            ZStack {
+                Theme.bgGradient().ignoresSafeArea()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        // 明唐诊断
+                        diagSection("明唐 B321") {
+                            diagRow("状态", ble.connectionState.rawValue)
+                            diagRow("通知", ble.notifySubscribed ? "✅ 已开启" : "❌ 未开启")
+                            diagRow("设备", ble.connectedDevice?.name ?? "(未连接)")
+                            diagRow("分片/帧", "\(ble.rawChunks.count) / \(ble.receivedFrames.count)")
+                            diagRow("最近命令", ble.lastCommand.isEmpty ? "—" : ble.lastCommand)
+                            if let e = ble.lastError { diagRow("错误", e, .red) }
+                            logBlock(ble.diagnosticLog)
+                        }
+                        // 铁塔诊断
+                        diagSection("铁塔天邦达 V16") {
+                            diagRow("状态", tower.connState.rawValue)
+                            diagRow("鉴权", tower.authenticated ? "✅ 已完成" : "未完成")
+                            diagRow("设备", tower.connected?.name ?? "(未连接)")
+                            diagRow("轮询次数", "\(tower.pollCount)")
+                            diagRow("帧 8909/8902/电芯", "\(tower.data.frame8909)/\(tower.data.frame8902)/\(tower.data.frameCells)")
+                            logBlock(tower.log)
+                        }
+                        Button { UIPasteboard.general.string = diagText } label: {
+                            Label("复制全部诊断信息", systemImage: "doc.on.doc")
+                                .font(.system(size: 12, weight: .bold)).frame(maxWidth: .infinity).padding()
+                                .background(Theme.gradBluePurple).foregroundColor(.white).cornerRadius(11)
                         }
                     }
-
-                    section("服务 / 特征发现过程 (\(ble.diagnosticLog.count) 条)") {
-                        if ble.diagnosticLog.isEmpty {
-                            Text("(暂无日志)").font(.caption2).foregroundColor(.secondary)
-                        } else {
-                            ForEach(Array(ble.diagnosticLog.enumerated()), id: \.offset) { _, line in
-                                Text(line)
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .textSelection(.enabled)
-                            }
-                        }
-                    }
-
-                    section("最近收到的原始字节分片") {
-                        if ble.rawChunks.isEmpty {
-                            Text("(暂无分片)").font(.caption2).foregroundColor(.secondary)
-                        } else {
-                            ForEach(Array(ble.rawChunks.suffix(20).enumerated()), id: \.offset) { _, chunk in
-                                Text(chunk)
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .textSelection(.enabled)
-                                    .foregroundColor(.blue)
-                            }
-                        }
-                    }
-
-                    Button {
-                        UIPasteboard.general.string = diagnosticText
-                    } label: {
-                        Label("复制全部诊断信息", systemImage: "doc.on.doc")
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(Color.blue.opacity(0.12))
-                            .cornerRadius(10)
-                    }
-                    .buttonStyle(.plain)
-
-                    Text("复制后可直接粘贴发给我，便于定位协议问题")
-                        .font(.caption2).foregroundColor(.secondary)
+                    .padding(16)
                 }
-                .padding()
             }
             .navigationTitle("连接诊断")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { presentationMode.wrappedValue.dismiss() }
+                    Button("完成") { presentationMode.wrappedValue.dismiss() }.foregroundColor(Theme.cyan)
                 }
             }
         }
         .navigationViewStyle(.stack)
     }
 
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.caption.bold())
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color(uiColor: .secondarySystemBackground).opacity(0.6))
-        .cornerRadius(8)
+    private func diagSection<Content: View>(_ t: String, @ViewBuilder c: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(t).font(.system(size: 12, weight: .bold)).foregroundColor(Theme.cyan)
+            c()
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(13).glassCard()
     }
-
-    private func diagRow(_ label: String, _ value: String) -> some View {
+    private func diagRow(_ k: String, _ v: String, _ tint: Color? = nil) -> some View {
         HStack(alignment: .top) {
-            Text(label).foregroundColor(.secondary).frame(width: 76, alignment: .leading)
-            Text(value).textSelection(.enabled)
+            Text(k).font(.system(size: 10)).foregroundColor(Theme.sub).frame(width: 100, alignment: .leading)
+            Text(v).font(.system(size: 10)).foregroundColor(tint ?? Theme.txt).textSelection(.enabled)
             Spacer()
         }
-        .font(.caption)
     }
-
-    private var diagnosticText: String {
-        var lines: [String] = []
-        lines.append("状态: \(ble.connectionState.rawValue)")
-        lines.append("通知: \(ble.notifySubscribed)")
-        lines.append("设备: \(ble.connectedDevice?.name ?? "无")")
-        lines.append("分片: \(ble.rawChunks.count) / 帧: \(ble.receivedFrames.count)")
-        lines.append("缓冲: \(ble.pendingBuffer)")
-        if let err = ble.lastError { lines.append("错误: \(err)") }
-        lines.append("--- 发现日志 ---")
-        lines.append(contentsOf: ble.diagnosticLog)
-        lines.append("--- 原始分片 ---")
-        lines.append(contentsOf: Array(ble.rawChunks.suffix(20)))
-        return lines.joined(separator: "\n")
-    }
-}
-
-// MARK: - 数据仪表盘 (基于真机抓包解析)
-struct BMSDataDashboard: View {
-    let frames: [String]
-    let state: BMSState
-    let frameCount: Int
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("电池数据").font(.headline)
-                Spacer()
-                Text("已收 \(frameCount) 帧").font(.caption).foregroundColor(.secondary)
-            }
-
-            if frameCount > 0 {
-                // 解析出的字段
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                    metricCard("总电压", state.packVoltage > 0 ? String(format: "%.2f V", state.packVoltage) : "—")
-                    metricCard("电流", String(format: "%.2f A", state.current))
-                    metricCard("电量 SOC", state.soc > 0 ? String(format: "%.0f %%", state.soc) : "—")
-                    metricCard("温度", state.temperature != 0 ? String(format: "%.1f ℃", state.temperature) : "—")
-                    metricCard("电芯串数", state.cellCount > 0 ? "\(state.cellCount) S" : "—")
-                    cellMetricCards(state.cellVoltages)
-                    metricCard("满容量", state.fullCapacity > 0 ? String(format: "%.1f Ah", state.fullCapacity) : "—")
-                    metricCard("剩余容量", state.remainingCapacity > 0 ? String(format: "%.1f Ah", state.remainingCapacity) : "—")
-                }
-                // 各串电压
-                if !state.cellVoltages.isEmpty {
-                    DisclosureGroup("各串电压 (\(state.cellVoltages.count) 串)") {
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                            ForEach(Array(state.cellVoltages.enumerated()), id: \.offset) { idx, v in
-                                HStack {
-                                    Text("\(idx + 1)").font(.caption2).foregroundColor(.secondary)
-                                    Spacer()
-                                    Text(String(format: "%.0f", v)).font(.caption2)
-                                }
-                            }
-                        }
-                    }
-                    .font(.caption)
-                }
-                if !state.serial.isEmpty {
-                    Text("序列号: \(state.serial)").font(.caption2).foregroundColor(.secondary)
-                        .textSelection(.enabled)
-                }
-                if !state.firmware.isEmpty {
-                    Text("固件: \(state.firmware)").font(.caption2).foregroundColor(.secondary)
-                        .lineLimit(2).textSelection(.enabled)
-                }
-                // TLV 原始字段(调试字段映射)
-                if !state.rawFields.isEmpty {
-                    DisclosureGroup("原始字段 (\(state.rawFields.count))") {
-                        ForEach(Array(state.rawFields.enumerated()), id: \.offset) { _, f in
-                            HStack {
-                                Text(String(format: "ID 0x%02X", f.id))
-                                Spacer()
-                                Text("\(f.value) (0x\(String(f.value, radix: 16).uppercased()))")
-                            }
-                            .font(.caption2)
-                        }
-                    }
-                    .font(.caption)
-                }
-            } else {
-                VStack(spacing: 8) {
-                    Image(systemName: "battery.100")
-                        .font(.system(size: 30))
-                        .foregroundColor(Color(UIColor.tertiaryLabel))
-                    Text("等待设备数据…").font(.headline)
-                    Text("连接后 App 会自动写 stateread 命令请求数据（约 6 秒刷新）。若长时间无数据请点下方「重新读取数据」")
-                        .font(.caption).foregroundColor(.secondary).multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity)
-                .padding()
-            }
-        }
-        .padding()
-        .background(Color(uiColor: .secondarySystemBackground))
-        .cornerRadius(10)
-        .padding(.horizontal)
-    }
-
-    @ViewBuilder
-    private func cellMetricCards(_ cells: [Double]) -> some View {
-        if !cells.isEmpty {
-            metricCard("最高单体", String(format: "%.0f mV", cells.max() ?? 0))
-            metricCard("最低单体", String(format: "%.0f mV", cells.min() ?? 0))
-        }
-    }
-
-    private func metricCard(_ label: String, _ value: String) -> some View {
+    private func logBlock(_ lines: [String]) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption2).foregroundColor(.secondary)
-            Text(value).font(.system(size: 17, weight: .semibold))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
-        .background(Color(uiColor: .systemBackground))
-        .cornerRadius(8)
+            ForEach(Array(lines.suffix(30).enumerated()), id: \.offset) { _, l in
+                Text(l).font(.system(size: 9, design: .monospaced)).foregroundColor(Theme.sub).textSelection(.enabled)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8).background(Color.black.opacity(0.3)).cornerRadius(8)
+    }
+    private var diagText: String {
+        var out = [String]()
+        out.append("=== 明唐 B321 ===")
+        out.append("状态:\(ble.connectionState.rawValue) 通知:\(ble.notifySubscribed) 设备:\(ble.connectedDevice?.name ?? "无")")
+        out.append("分片:\(ble.rawChunks.count) 帧:\(ble.receivedFrames.count) 命令:\(ble.lastCommand)")
+        out.append(contentsOf: ble.diagnosticLog)
+        out.append("=== 铁塔天邦达 V16 ===")
+        out.append("状态:\(tower.connState.rawValue) 鉴权:\(tower.authenticated) 设备:\(tower.connected?.name ?? "无")")
+        out.append("轮询:\(tower.pollCount) 帧:\(tower.data.frame8909)/\(tower.data.frame8902)/\(tower.data.frameCells)")
+        out.append(contentsOf: tower.log)
+        return out.joined(separator: "\n")
     }
 }
 
@@ -444,5 +1108,6 @@ struct ContentView_Previews: PreviewProvider {
     static var previews: some View {
         ContentView()
             .environmentObject(BLEManager())
+            .environmentObject(TowerBLEManager())
     }
 }

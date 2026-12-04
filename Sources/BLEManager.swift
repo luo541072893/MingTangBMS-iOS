@@ -185,6 +185,36 @@ final class BLEManager: NSObject, ObservableObject {
         writeASCII(command)
     }
 
+    // MARK: - 控制命令（厂家 App 反编译实证格式）
+    /// 充电 MOS 开关: settingset00160101(开)/00160100(关)
+    func setCharge(_ on: Bool) {
+        writeASCII("settingset0016010\(on ? 1 : 0)")
+        appendLog("⚙️ 充电开关 → \(on ? "开" : "关")")
+    }
+    /// 放电 MOS 开关: settingset00170101(开)/00170100(关)
+    func setDischarge(_ on: Bool) {
+        writeASCII("settingset0017010\(on ? 1 : 0)")
+        appendLog("⚙️ 放电开关 → \(on ? "开" : "关")")
+    }
+    /// 标称容量 mAh: settingset001104 + 8位HEX
+    func setCapacity(mah: Int) {
+        let hex = String(format: "%08X", mah)
+        writeASCII("settingset001104\(hex)")
+        appendLog("⚙️ 标称容量 → \(mah) mAh")
+    }
+    /// 设置 APN
+    func setAPN(_ apn: String) {
+        writeASCII("setapn\(apn)")
+        appendLog("⚙️ APN → \(apn)")
+    }
+    /// 软重启 / 硬重启 / 恢复出厂
+    func softRestart()  { writeASCII("restart"); appendLog("⚙️ 软重启") }
+    func hardRestart()  { writeASCII("mreboot"); appendLog("⚙️ 硬重启") }
+    func resetFactory() { writeASCII("reset");   appendLog("⚙️ 恢复出厂") }
+    /// 定位 / 网络 / 对时
+    func locate()   { writeASCII("locate"); appendLog("⚙️ 定位") }
+    func timeSync() { writeASCII("settingtime07EA0C01052928"); appendLog("⚙️ 对时") }
+
     func sendHexCommand(_ hex: String) {
         guard let peripheral = currentPeripheral, let char = writeCharacteristic else {
             lastError = "写特征未就绪"
@@ -476,15 +506,37 @@ struct BMSDevice: Identifiable, Hashable {
 struct BMSState {
     var serial: String = ""
     var firmware: String = ""
+    var deviceId: String = ""           // 设备 ID (tag 0x3A)
+    var imei: String = ""               // 序列号即 IMEI
+    var modelCode: String = ""          // 型号串 (tag 0x28)
     var cellCount: Int = 0             // 电芯串数
     var cellVoltages: [Double] = []    // 各串电压 mV
     var packVoltage: Double = 0        // 总电压 V
     var current: Double = 0            // 电流 A (放电为正/充电为负)
     var soc: Double = 0                // SOC %
-    var temperature: Double = 0        // 温度 ℃
+    var temperature: Double = 0        // 板温 ℃ (tag 1B)
+    var temperatures: [Double] = []    // 多路温度 ℃ (tag 1B~1D)
+    var cellMaxmV: Double = 0          // 最高单体 mV (tag 05)
+    var cellMinmV: Double = 0          // 最低单体 mV (tag 06)
     var fullCapacity: Double = 0       // 满容量 Ah
     var remainingCapacity: Double = 0  // 剩余容量 Ah
+    var cycleCount: Int = 0            // 循环次数
+    var chargeCurrent: Double = 0      // 充电电流 A
+    var dischargeCurrent: Double = 0   // 放电电流 A
+    var chargeSwitch: Bool = true      // 充电 MOS 开关
+    var dischargeSwitch: Bool = true   // 放电 MOS 开关
     var rawFields: [(id: UInt8, value: UInt64)] = []
+    /// 故障/保护计数 (tag -> 次数)
+    var faultCounters: [(id: UInt8, value: UInt64)] = []
+    var updateTime: String = ""
+
+    /// 压差 mV
+    var cellDelta: Double {
+        guard !cellVoltages.isEmpty else {
+            return cellMaxmV > 0 ? cellMaxmV - cellMinmV : 0
+        }
+        return (cellVoltages.max() ?? 0) - (cellVoltages.min() ?? 0)
+    }
 }
 
 // MARK: - 帧解析
@@ -516,24 +568,45 @@ struct BMSParser {
                     p += 2
                 }
                 st.cellVoltages = cells
+            case 0x05: // 最高单体 mV
+                st.cellMaxmV = Double(beU16(val, 0))
+            case 0x06: // 最低单体 mV
+                st.cellMinmV = Double(beU16(val, 0))
             case 0x0A: // 总电压 be16 /100 -> V
                 st.packVoltage = Double(beU16(val, 0)) / 100.0
             case 0x0D: // 放电电流 be32 (mA)
-                if beU32(val, 0) > 0 { st.current = Double(beU32(val, 0)) / 1000.0 }
+                let a = Double(beU32(val, 0)) / 1000.0
+                if a > 0 { st.dischargeCurrent = a; st.current = a }
             case 0x0F: // 充电电流 be32 (mA)
-                if beU32(val, 0) > 0 { st.current = -Double(beU32(val, 0)) / 1000.0 }
-            case 0x1B: // 温度1 i16 be /100 -> ℃
-                st.temperature = Double(Int16(bitPattern: beU16(val, 0))) / 100.0
+                let a = Double(beU32(val, 0)) / 1000.0
+                if a > 0 { st.chargeCurrent = a; st.current = -a }
+            case 0x1B, 0x1C, 0x1D: // 温度 1/2/3 i16 be /100 -> ℃ (忽略 -27300 占位)
+                let t = Double(Int16(bitPattern: beU16(val, 0))) / 100.0
+                if t > -100 {
+                    st.temperatures.append(t)
+                    if tag == 0x1B { st.temperature = t }
+                }
             case 0x24: // 满容量 be32 /1000 -> Ah
                 st.fullCapacity = Double(beU32(val, 0)) / 1000.0
             case 0x25: // 剩余容量 be32 /1000 -> Ah
                 st.remainingCapacity = Double(beU32(val, 0)) / 1000.0
             case 0x26: // SOC u8
                 st.soc = Double(val[0])
-            case 0x31: // 序列号 ASCII
+            case 0x31: // 序列号 ASCII (IMEI)
                 st.serial = ascii(val)
+                st.imei = st.serial
             case 0x37: // 固件版本 ASCII
                 st.firmware = ascii(val)
+            case 0x38, 0x32: // 服务器地址（跳过，避免写入设备ID）
+                break
+            case 0x3A: // 设备 ID ASCII
+                st.deviceId = ascii(val)
+            case 0x28: // 型号串 ASCII
+                st.modelCode = ascii(val)
+            case 0x27: // 生产日期 ASCII
+                break
+            case 0x16, 0x13, 0x1A, 0x14, 0x08, 0x09, 0x0B, 0x0C, 0x0E, 0x10, 0x11, 0x12, 0x15, 0x17, 0x18, 0x19, 0x1E, 0x1F: // 计数/状态类字段
+                st.faultCounters.append((tag, beUInt(val)))
             default:
                 break
             }
