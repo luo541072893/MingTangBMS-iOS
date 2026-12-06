@@ -29,20 +29,30 @@ final class TowerBLEManager: NSObject, ObservableObject {
     @Published private(set) var authenticated = false
     @Published private(set) var pollCount = 0
     @Published private(set) var rawFrames: [String] = []
-    /// 手动设置的额定容量（按设备名持久化，供 8909 待机读不到容量的板使用）
-    @Published private(set) var manualCapacity: Double = 0
+    /// 额定容量兜底值：铁塔板 8909 容量帧在待机时(state=02)读不到额定 Ah，
+    /// 用户确认这些板标称 30Ah，故默认 30Ah，连上即有数，无需手动设置。
+    static let defaultCapacityAh: Double = 30
+    /// 手动设置的额定容量（按设备名持久化；未设置时用默认 30Ah）
+    @Published private(set) var manualCapacity: Double = defaultCapacityAh
 
-    /// 有效额定容量：8909 读到的优先，否则用用户手动设置
+    /// 有效额定容量：8909 读到的优先，否则用手动/默认容量
     var effectiveFullCapacity: Double { data.fullCapacity > 0 ? data.fullCapacity : manualCapacity }
-    /// 有效剩余容量：有 8909 帧时用其计算值，否则手动容量 × SOC
+    /// 有效剩余容量：有 8909 帧时用其计算值，否则 额定容量 × 实时 SOC
     var effectiveRemainingCapacity: Double {
         data.fullCapacity > 0 ? data.remainingCapacity : manualCapacity * data.soc / 100.0
     }
 
     private func capacityKey(_ name: String) -> String { "tower_manual_cap_\(name)" }
     func loadManualCapacity() {
-        guard let n = connected?.name else { manualCapacity = 0; return }
-        manualCapacity = UserDefaults.standard.double(forKey: capacityKey(n))
+        guard let n = connected?.name else { manualCapacity = Self.defaultCapacityAh; return }
+        let ud = UserDefaults.standard
+        if ud.object(forKey: capacityKey(n)) == nil {
+            // 首次连接：写入默认 30Ah，之后用户可在容量设置里改
+            manualCapacity = Self.defaultCapacityAh
+            ud.set(Self.defaultCapacityAh, forKey: capacityKey(n))
+        } else {
+            manualCapacity = ud.double(forKey: capacityKey(n))
+        }
     }
     func setManualCapacity(_ ah: Double) {
         guard ah > 0, let n = connected?.name else { return }
@@ -52,7 +62,7 @@ final class TowerBLEManager: NSObject, ObservableObject {
     func clearManualCapacity() {
         guard let n = connected?.name else { return }
         UserDefaults.standard.removeObject(forKey: capacityKey(n))
-        manualCapacity = 0
+        manualCapacity = Self.defaultCapacityAh
     }
 
     private var central: CBCentralManager!
@@ -203,7 +213,8 @@ final class TowerBLEManager: NSObject, ObservableObject {
     /// 8909 帧识别：标准帧头 0x0B；或用帧内镜像一致性识别非标准帧头
     /// 镜像结构：SOC[8:9] == SOC 镜像[14:15]/[16:17]，电压[6:7] ≈ 总压镜像[12:13]
     private func is8909Frame(_ b: [UInt8]) -> Bool {
-        if b[0] == 0x0B { return true }
+        // 0x0B 标准头；0x0C 为 722 等板容量帧的非标准头（修 bug：此前未识别）
+        if b[0] == 0x0B || b[0] == 0x0C { return true }
         let soc = be16(b, 8), socMir1 = be16(b, 14), socMir2 = be16(b, 16)
         let volt = be16(b, 6), voltMir = be16(b, 12)
         // SOC 在 0~100 且与镜像相等（至少一处），电压在 20~120V (be16 2000~12000) 且与镜像接近
