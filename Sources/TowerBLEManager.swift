@@ -29,6 +29,31 @@ final class TowerBLEManager: NSObject, ObservableObject {
     @Published private(set) var authenticated = false
     @Published private(set) var pollCount = 0
     @Published private(set) var rawFrames: [String] = []
+    /// 手动设置的额定容量（按设备名持久化，供 8909 待机读不到容量的板使用）
+    @Published private(set) var manualCapacity: Double = 0
+
+    /// 有效额定容量：8909 读到的优先，否则用用户手动设置
+    var effectiveFullCapacity: Double { data.fullCapacity > 0 ? data.fullCapacity : manualCapacity }
+    /// 有效剩余容量：有 8909 帧时用其计算值，否则手动容量 × SOC
+    var effectiveRemainingCapacity: Double {
+        data.fullCapacity > 0 ? data.remainingCapacity : manualCapacity * data.soc / 100.0
+    }
+
+    private func capacityKey(_ name: String) -> String { "tower_manual_cap_\(name)" }
+    func loadManualCapacity() {
+        guard let n = connected?.name else { manualCapacity = 0; return }
+        manualCapacity = UserDefaults.standard.double(forKey: capacityKey(n))
+    }
+    func setManualCapacity(_ ah: Double) {
+        guard ah > 0, let n = connected?.name else { return }
+        manualCapacity = ah
+        UserDefaults.standard.set(ah, forKey: capacityKey(n))
+    }
+    func clearManualCapacity() {
+        guard let n = connected?.name else { return }
+        UserDefaults.standard.removeObject(forKey: capacityKey(n))
+        manualCapacity = 0
+    }
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -328,6 +353,7 @@ extension TowerBLEManager: CBCentralManagerDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         Task { @MainActor in
             self.reconnectAttempts = 0
+            self.loadManualCapacity()
             self.appendLog("🔗 已连接, 发现服务 0x8900…")
             self.connState = .discovering
             peripheral.delegate = self

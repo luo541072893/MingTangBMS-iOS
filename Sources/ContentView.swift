@@ -926,6 +926,8 @@ struct TowerMainView: View {
 
 struct TowerStatusPage: View {
     @EnvironmentObject var tower: TowerBLEManager
+    @State private var showCapacityEdit = false
+    @State private var capacityText = ""
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
@@ -952,10 +954,21 @@ struct TowerStatusPage: View {
                 HStack(spacing: 16) {
                     SOCRing(value: d.soc)
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(d.fullCapacity > 0
-                             ? String(format: "%.2f / %.2f Ah", d.remainingCapacity, d.fullCapacity)
-                             : "容量 — · 待机")
-                            .font(.system(size: 15, weight: .bold)).foregroundColor(Theme.txt)
+                        Button {
+                            capacityText = tower.effectiveFullCapacity > 0
+                                ? String(format: "%.0f", tower.effectiveFullCapacity) : ""
+                            showCapacityEdit = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(tower.effectiveFullCapacity > 0
+                                     ? String(format: "%.2f / %.2f Ah",
+                                              tower.effectiveRemainingCapacity, tower.effectiveFullCapacity)
+                                     : "容量 — · 点此设置额定 Ah")
+                                    .font(.system(size: 15, weight: .bold)).foregroundColor(Theme.txt)
+                                Image(systemName: "pencil.circle").font(.system(size: 12))
+                                    .foregroundColor(Theme.purple)
+                            }
+                        }
                         GeometryReader { g in
                             ZStack(alignment: .leading) {
                                 Capsule().fill(Color.white.opacity(0.08))
@@ -981,6 +994,17 @@ struct TowerStatusPage: View {
                 }.padding(13).glassCard()
             }
             .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 30)
+        }
+        .alert("设置额定容量", isPresented: $showCapacityEdit) {
+            TextField("额定容量 (Ah)", text: $capacityText)
+                .keyboardType(.decimalPad)
+            Button("保存") {
+                if let ah = Double(capacityText), ah > 0 { tower.setManualCapacity(ah) }
+            }
+            Button("清除") { tower.clearManualCapacity() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("该板 8909 容量帧待机读不到额定 Ah。输入标称容量后，App 会按实时 SOC 计算剩余容量并保存到本机。")
         }
     }
     private func twPill(_ k: String, _ v: String) -> some View {
