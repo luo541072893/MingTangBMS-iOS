@@ -77,6 +77,10 @@ struct ContentView: View {
             } message: {
                 Text(ble.lastError ?? "")
             }
+            // ★ 诊断窗口：之前只定义了 DiagnosticView 却从未呈现，导致扳手按钮点了没反应
+            .sheet(isPresented: $showDiagnostics) {
+                DiagnosticView()
+            }
         }
         .navigationViewStyle(.stack)
     }
@@ -1118,7 +1122,7 @@ struct DiagnosticView: View {
                             diagRow("轮询次数", "\(tower.pollCount)")
                             diagRow("帧 8909/8902/电芯", "\(tower.data.frame8909)/\(tower.data.frame8902)/\(tower.data.frameCells)")
                             if !tower.rawFrames.isEmpty {
-                                diagRow("原始帧(最近)", tower.rawFrames.suffix(6).joined(separator: "\n"))
+                                diagRow("原始帧(\(tower.rawFrames.count))", tower.rawFrames.joined(separator: "\n"))
                             }
                             logBlock(tower.log)
                         }
