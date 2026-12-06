@@ -20,9 +20,20 @@ final class BLEManager: NSObject, ObservableObject {
     static let cmdSettingRead = "settingread"
     /// 帧尾 [END]
     static let frameEndBytes: [UInt8] = [0x5B, 0x45, 0x4E, 0x44, 0x5D]
-    /// 明唐板白名单：广播名必须以 B321 开头（真机如 B321B2821170），过滤周围其它 BLE 设备
+    /// 明唐板白名单：与官方明唐 App (FragmentBt.twoGPro) 完全一致的全部 B 系列型号
+    static let bmsModels = [
+        "B101N", "B104N", "B105N", "B108N", "B109N", "B121N", "B128N",
+        "B201N", "B202N", "B203N", "B205N", "B301N", "B302N", "B303N",
+        "B312N", "B321N", "B501N", "B506N", "B507N", "B508N", "B516N",
+        "B518N", "B526N", "B528N", "B529N", "B530N", "B534N", "B536N",
+        "B556N", "B558N", "B312A"
+    ]
+    /// 型号前缀（取前 4 位，兼容真机广播名如 B321B2821170 / B101N250101）
+    static let bmsPrefixes = Array(Set(bmsModels.map { String($0.prefix(4)) })).sorted()
+    /// 白名单匹配：官方用 contains 子串匹配；这里用前缀匹配更严，仍能覆盖全部型号
     static func isBMSName(_ name: String) -> Bool {
-        name.uppercased().hasPrefix("B321")
+        let u = name.uppercased()
+        return bmsPrefixes.contains { u.hasPrefix($0) }
     }
 
     // MARK: - 发布状态
@@ -352,7 +363,7 @@ extension BLEManager: CBCentralManagerDelegate {
             let name = peripheral.name
                 ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
                 ?? "未知设备"
-            // ★ 与铁塔白名单一致：明唐只认 B321 开头的板子，过滤掉周围其它 BLE 设备
+            // ★ 与官方明唐 App 一致：只认 twoGPro 全部 B 系列型号，过滤周围其它 BLE 设备
             guard Self.isBMSName(name) else { return }
             if self.discoveredDevices.contains(where: { $0.peripheral.identifier == peripheral.identifier }) {
                 return

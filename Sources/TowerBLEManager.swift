@@ -154,20 +154,37 @@ final class TowerBLEManager: NSObject, ObservableObject {
     }
 
     /// 识别读回的帧类型并合并数据
+    /// 判据优先级（与协议文档第五章一致）：电芯帧 → 8909 容量帧 → 8902 状态帧
     private func ingest(_ bytes: [UInt8], from char: CBCharacteristic) {
-        guard bytes.count >= 7 else { return }
+        guard bytes.count >= 16 else { return }
         let head = bytes[0]
-        // ★ 8909 兼容：标准是 0x0B 头；部分板(如722)帧头非标准，但 [2]==0x03 且长度20、
-        //   不是电芯帧 → 也按 8909 尝试解析，解决"722 读不到容量帧"的问题。
-        let looks8909 = bytes.count >= 20 && ((head == 0x0B) || (bytes[2] == 0x03 && !looksLikeCells(bytes)))
-        if looks8909 {
-            parse8909(bytes)
-        } else if head == 0x01 && bytes.count >= 16 {
-            parse8902(bytes)
-        } else if bytes.count == 20, looksLikeCells(bytes) {
+
+        // 1) 电芯帧：20B 且 10 个 uint16 全在 1000~5000mV —— 最先排除，避免误判
+        if bytes.count == 20, looksLikeCells(bytes) {
             parseCells(bytes, from: char)
         }
+        // 2) 8909 容量帧：帧头 0x0B，或镜像结构匹配（兼容 722/485 非标准帧头）
+        //    —— 只有它能提供额定容量 Ah，必须尽量让这类板命中
+        else if bytes.count >= 20, is8909Frame(bytes) {
+            parse8909(bytes)
+        }
+        // 3) 8902 状态帧：0x01 头，16B（电压/电流/SOC/温度/串数）
+        else if head == 0x01 && bytes.count >= 16 {
+            parse8902(bytes)
+        }
         recordFrame(head, bytes)
+    }
+
+    /// 8909 帧识别：标准帧头 0x0B；或用帧内镜像一致性识别非标准帧头
+    /// 镜像结构：SOC[8:9] == SOC 镜像[14:15]/[16:17]，电压[6:7] ≈ 总压镜像[12:13]
+    private func is8909Frame(_ b: [UInt8]) -> Bool {
+        if b[0] == 0x0B { return true }
+        let soc = be16(b, 8), socMir1 = be16(b, 14), socMir2 = be16(b, 16)
+        let volt = be16(b, 6), voltMir = be16(b, 12)
+        // SOC 在 0~100 且与镜像相等（至少一处），电压在 20~120V (be16 2000~12000) 且与镜像接近
+        let socOK = soc <= 100 && (soc == socMir1 || soc == socMir2)
+        let voltOK = volt >= 2000 && volt <= 12000 && abs(Int(volt) - Int(voltMir)) <= 5
+        return socOK && voltOK
     }
 
     /// 记录最近原始帧供诊断（去重、限长）
@@ -202,16 +219,31 @@ final class TowerBLEManager: NSObject, ObservableObject {
         let capAh = Double(be16(b, 10)) * 0.01
         guard voltageV > 0 else { return }
 
-        // 电流取主区 [4:5]；镜像 [18:19] 仅在两者接近时才采信电流，
-        // 差异过大(错位帧)则保留上一次电流，不因此丢弃整帧(否则电压/SOC/容量都读不到)。
         let curMain = Int16(bitPattern: be16(b, 4))
-        let curMirror = Int16(bitPattern: be16(b, 18))
-        let mirrorOK = abs(Int(curMain) - Int(curMirror)) <= 2
+        // ★ 错位帧拦截（646 跳变真凶）+ 充电电流保真：
+        //   上一版用「电流主区[4:5] vs 镜像[18:19]」差值判错位，只在一致时写电流——
+        //   但充电瞬间电流跳变时主区/镜像会短暂不等，导致充电电流被漏掉（646 充电电流错误）；
+        //   而真正的电压错位帧(66.7V/96%)主区镜像都是 0 反而能通过，把正确值刷掉。
+        //   ★ 新策略：电流始终取主区[4:5]权威值（保证充电电流不丢）；错位帧改由
+        //     「总压镜像[12:13]校验」+「电压去抖」双重拦截，精准抓出电压/SOC 错位。
+        let voltMirror = be16(b, 12)
+        if voltMirror > 0 && abs(Int(be16(b, 6)) - Int(voltMirror)) > 5 { return }
+        // SOC 镜像 [14:15]/[16:17] 校验：错位帧(如 SOC 96% 但镜像仍是 85%)拦截
+        let socMir1 = be16(b, 14), socMir2 = be16(b, 16)
+        if socMir1 > 0 && abs(Int(soc) - Int(socMir1)) > 3 { return }
+        if socMir2 > 0 && abs(Int(soc) - Int(socMir2)) > 3 { return }
 
         var new = data
-        new.packVoltage = voltageV
+        // 电压去抖：已有 8909 数据时，突变 >3V 视为毛刺忽略；首次(含仅有 8902 兜底值)
+        // 无条件采信，确保 8909 权威值能覆盖 8902 的粗略兜底值。
+        if new.packVoltage == 0 || new.frame8909 == 0 || abs(voltageV - new.packVoltage) <= 3 {
+            new.packVoltage = voltageV
+        }
         new.soc = soc
-        if mirrorOK { new.current = Double(curMain) * 0.01 }
+        // ★ 电流符号：放电为正、充电为负（BMS_8909_CURRENT_INVERT=0）。充电电流为负值时
+        //   显示层用 abs + "充电电流" 标签，不再出现负号。
+        new.current = Double(curMain) * 0.01
+        // 额定容量只在 8909 帧：兼容帧命中后即可取到，解决 722/485 Ah=0
         if capAh > 0 { new.fullCapacity = capAh }
         if new.fullCapacity > 0 {
             new.remainingCapacity = new.fullCapacity * soc / 100.0
@@ -221,12 +253,14 @@ final class TowerBLEManager: NSObject, ObservableObject {
     }
 
     private func parse8902(_ b: [UInt8]) {
-        // ★★ 关键修复：8902 只负责温度/串数，绝不覆盖电压/电流/SOC/容量。
-        //    协议明确「8909 给总压/SOC/容量，8902 给温度/串数，互不覆盖」。
-        //    之前两帧都写电压/电流/SOC → 交替覆盖 → 646 板数值狂跳。
+        // 8902 帧（文档 4.2）：[1:2]总压 ×0.01V、[3:4]电流补码 ×0.01A(负=充电)、
+        //   [5]SOC、[9:11]温度、[13]串数。它本身带电压/电流/SOC，是 722/485
+        //   这类「读不到 8909」的板子的唯一数据源。
         let voltageV = Double(be16(b, 1)) * 0.01
+        let currentA = Double(Int16(bitPattern: be16(b, 3))) * 0.01
         let soc = Double(b[5])
         let cellCount = Int(b[13])
+        // 全 0 待机帧丢弃
         guard voltageV > 0 || soc > 0 || cellCount > 0 else { return }
 
         var new = data
@@ -235,12 +269,22 @@ final class TowerBLEManager: NSObject, ObservableObject {
         new.temperatures = [Int8(bitPattern: b[9]), Int8(bitPattern: b[10]), Int8(bitPattern: b[11])].map { Double($0) }
         new.temperature = new.temperatures.first ?? 0
 
-        // 降级兜底：仅当从未成功解析 8909 帧时（如 722 老板），用 8902 的电压/SOC
-        // 兜底显示；一旦 8909 数据到达，立即让位给更权威的 8909。
-        if new.frame8909 == 0 {
-            if voltageV > 0 { new.packVoltage = voltageV }
-            if soc > 0 { new.soc = soc }
+        // ★ 电压去抖：8902 电压易出毛刺（如 646 的 66.7V）。突变超过 3V 且
+        //   未连续确认则忽略，防止偶发错值把正确总压刷掉。
+        if voltageV > 0 {
+            if new.packVoltage == 0 || abs(voltageV - new.packVoltage) <= 3 {
+                new.packVoltage = voltageV
+            }
         }
+
+        // ★ 电流：8902 是 722/485 的唯一电流来源。上一版完全砍掉导致这两块板
+        //   电流恒为 0。恢复解析；仅在「无 8909 权威帧」时采信，避免覆盖 8909 电流。
+        if new.frame8909 == 0 {
+            new.current = currentA
+        }
+        // SOC：8902 的 SOC 精度低（单字节），仅兜底
+        if new.frame8909 == 0 && soc > 0 { new.soc = soc }
+
         new.frame8902 += 1
         data = new
     }
