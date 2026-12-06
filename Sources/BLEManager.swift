@@ -28,12 +28,14 @@ final class BLEManager: NSObject, ObservableObject {
         "B518N", "B526N", "B528N", "B529N", "B530N", "B534N", "B536N",
         "B556N", "B558N", "B312A"
     ]
-    /// 型号前缀（取前 4 位，兼容真机广播名如 B321B2821170 / B101N250101）
-    static let bmsPrefixes = Array(Set(bmsModels.map { String($0.prefix(4)) })).sorted()
-    /// 白名单匹配：官方用 contains 子串匹配；这里用前缀匹配更严，仍能覆盖全部型号
+    /// 白名单匹配：官方 twoGPro 数组 31 个型号，deviceNameInArry 用 contains 子串匹配。
+    /// 这里做双保险——完整型号(如 B321N) 或 4 位前缀(如 B321) 任一命中即可，
+    /// 兼容广播名带结尾字母(B321N250101)和不带(B321B2821170)两种命名。
     static func isBMSName(_ name: String) -> Bool {
         let u = name.uppercased()
-        return bmsPrefixes.contains { u.hasPrefix($0) }
+        return bmsModels.contains { model in
+            u.contains(model) || u.contains(String(model.prefix(4)))
+        }
     }
 
     // MARK: - 发布状态

@@ -214,48 +214,39 @@ final class TowerBLEManager: NSObject, ObservableObject {
     private func parse8909(_ b: [UInt8]) {
         // [2]==0x02 待机 → 后面全 0，丢弃
         guard b[2] == 0x03 else { return }
-        let voltageV = Double(be16(b, 6)) * 0.01
-        let soc = Double(be16(b, 8))
-        let capAh = Double(be16(b, 10)) * 0.01
-        guard voltageV > 0 else { return }
-
+        // ★★ 真机抓包铁证（2026-12-06）：8909 帧的电压/电流/SOC 是固件写死的
+        //   样例值，seq 52/53 在变但 05DC/1C84/0055/0BB8 恒定，与协议文档第94行
+        //   样例一字不差 → 73V/15A放电/85% 全是假数据！646 用户看到的"电压/充电电流
+        //   错误"正是被这个假值污染。
+        //   真正实时的是 8902 帧（67.76→68.05V、-2.83A充电、97%），故 8909 降级为
+        //   「只提供额定容量 Ah」，电压/电流/SOC 一律交由 parse8902 权威写入。
+        //   镜像一致性仅用于判断这是不是一条合法的 8909 容量帧（防错位帧刷容量）。
         let curMain = Int16(bitPattern: be16(b, 4))
-        // ★ 错位帧拦截（646 跳变真凶）+ 充电电流保真：
-        //   上一版用「电流主区[4:5] vs 镜像[18:19]」差值判错位，只在一致时写电流——
-        //   但充电瞬间电流跳变时主区/镜像会短暂不等，导致充电电流被漏掉（646 充电电流错误）；
-        //   而真正的电压错位帧(66.7V/96%)主区镜像都是 0 反而能通过，把正确值刷掉。
-        //   ★ 新策略：电流始终取主区[4:5]权威值（保证充电电流不丢）；错位帧改由
-        //     「总压镜像[12:13]校验」+「电压去抖」双重拦截，精准抓出电压/SOC 错位。
+        let curMirror = Int16(bitPattern: be16(b, 18))
+        guard abs(Int(curMain) - Int(curMirror)) <= 3 else { return }
         let voltMirror = be16(b, 12)
         if voltMirror > 0 && abs(Int(be16(b, 6)) - Int(voltMirror)) > 5 { return }
-        // SOC 镜像 [14:15]/[16:17] 校验：错位帧(如 SOC 96% 但镜像仍是 85%)拦截
-        let socMir1 = be16(b, 14), socMir2 = be16(b, 16)
-        if socMir1 > 0 && abs(Int(soc) - Int(socMir1)) > 3 { return }
-        if socMir2 > 0 && abs(Int(soc) - Int(socMir2)) > 3 { return }
 
         var new = data
-        // 电压去抖：已有 8909 数据时，突变 >3V 视为毛刺忽略；首次(含仅有 8902 兜底值)
-        // 无条件采信，确保 8909 权威值能覆盖 8902 的粗略兜底值。
-        if new.packVoltage == 0 || new.frame8909 == 0 || abs(voltageV - new.packVoltage) <= 3 {
-            new.packVoltage = voltageV
-        }
-        new.soc = soc
-        // ★ 电流符号：放电为正、充电为负（BMS_8909_CURRENT_INVERT=0）。充电电流为负值时
-        //   显示层用 abs + "充电电流" 标签，不再出现负号。
-        new.current = Double(curMain) * 0.01
-        // 额定容量只在 8909 帧：兼容帧命中后即可取到，解决 722/485 Ah=0
+        let capAh = Double(be16(b, 10)) * 0.01
+        // 额定容量只在 8909 帧：[10:11]=0BB8→30.00Ah（646 已验证正确）
         if capAh > 0 { new.fullCapacity = capAh }
         if new.fullCapacity > 0 {
-            new.remainingCapacity = new.fullCapacity * soc / 100.0
+            // 剩余容量用 8902 的实时 SOC 计算（new.soc 已由 parse8902 写入）
+            let socForCap = new.soc > 0 ? new.soc : Double(be16(b, 8))
+            new.remainingCapacity = new.fullCapacity * socForCap / 100.0
         }
         new.frame8909 += 1
         data = new
     }
 
     private func parse8902(_ b: [UInt8]) {
-        // 8902 帧（文档 4.2）：[1:2]总压 ×0.01V、[3:4]电流补码 ×0.01A(负=充电)、
-        //   [5]SOC、[9:11]温度、[13]串数。它本身带电压/电流/SOC，是 722/485
-        //   这类「读不到 8909」的板子的唯一数据源。
+        // ★★ 8902 = 真机唯一实时权威源（2026-12-06 抓包证实）：
+        //   646:  011A78FCE56164...→011A95FCE66164...  67.76→68.05V / -2.83A充电 / 97%
+        //   722:  011B8300006464...  70.43V / 0A静置 / 100%
+        //   485:  011A8F00006462...  68.15V / 0A静置 / 100%
+        //   文档 4.2：[1:2]总压 ×0.01V、[3:4]电流补码 ×0.01A(负=充电)、[5]SOC、
+        //   [9:11]温度、[13]串数。全部字段逐条在变 = 真数据，无条件采信。
         let voltageV = Double(be16(b, 1)) * 0.01
         let currentA = Double(Int16(bitPattern: be16(b, 3))) * 0.01
         let soc = Double(b[5])
@@ -269,21 +260,11 @@ final class TowerBLEManager: NSObject, ObservableObject {
         new.temperatures = [Int8(bitPattern: b[9]), Int8(bitPattern: b[10]), Int8(bitPattern: b[11])].map { Double($0) }
         new.temperature = new.temperatures.first ?? 0
 
-        // ★ 电压去抖：8902 电压易出毛刺（如 646 的 66.7V）。突变超过 3V 且
-        //   未连续确认则忽略，防止偶发错值把正确总压刷掉。
-        if voltageV > 0 {
-            if new.packVoltage == 0 || abs(voltageV - new.packVoltage) <= 3 {
-                new.packVoltage = voltageV
-            }
-        }
-
-        // ★ 电流：8902 是 722/485 的唯一电流来源。上一版完全砍掉导致这两块板
-        //   电流恒为 0。恢复解析；仅在「无 8909 权威帧」时采信，避免覆盖 8909 电流。
-        if new.frame8909 == 0 {
-            new.current = currentA
-        }
-        // SOC：8902 的 SOC 精度低（单字节），仅兜底
-        if new.frame8909 == 0 && soc > 0 { new.soc = soc }
+        // 电压/电流/SOC：8902 是唯一权威，无条件写入，不做突变拦截
+        // （旧版用 >3V 去抖反而把 646 充电瞬间的真实跳变当毛刺丢了）。
+        if voltageV > 0 { new.packVoltage = voltageV }
+        new.current = currentA
+        if soc > 0 { new.soc = soc }
 
         new.frame8902 += 1
         data = new

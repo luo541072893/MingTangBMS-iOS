@@ -952,7 +952,9 @@ struct TowerStatusPage: View {
                 HStack(spacing: 16) {
                     SOCRing(value: d.soc)
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(String(format: "%.2f / %.2f Ah", d.remainingCapacity, d.fullCapacity))
+                        Text(d.fullCapacity > 0
+                             ? String(format: "%.2f / %.2f Ah", d.remainingCapacity, d.fullCapacity)
+                             : "容量 — · 待机")
                             .font(.system(size: 15, weight: .bold)).foregroundColor(Theme.txt)
                         GeometryReader { g in
                             ZStack(alignment: .leading) {
