@@ -204,12 +204,22 @@ final class BLEManager: NSObject, ObservableObject {
     /// 充电 MOS 开关: settingset00160101(开)/00160100(关)
     func setCharge(_ on: Bool) {
         writeASCII("settingset0016010\(on ? 1 : 0)")
-        appendLog("⚙️ 充电开关 → \(on ? "开" : "关")")
+        appendLog("⚙️ 充电开关 → \(on ? "开" : "关")，等待板子回读确认")
+        scheduleSwitchReadback()
     }
     /// 放电 MOS 开关: settingset00170101(开)/00170100(关)
     func setDischarge(_ on: Bool) {
         writeASCII("settingset0017010\(on ? 1 : 0)")
-        appendLog("⚙️ 放电开关 → \(on ? "开" : "关")")
+        appendLog("⚙️ 放电开关 → \(on ? "开" : "关")，等待板子回读确认")
+        scheduleSwitchReadback()
+    }
+    /// ★ 开关命令下发后主动读 E2 回确认：以板子返回的 tag16/17 为准刷新开关，
+    ///   而不是靠 App 本地猜测（点了就翻转）。板子可能拒绝命令，UI 必须反映真实状态。
+    private func scheduleSwitchReadback() {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            self.requestSettingData()
+        }
     }
     /// 标称容量 mAh: settingset001104 + 8位HEX
     func setCapacity(mah: Int) {
@@ -262,6 +272,9 @@ final class BLEManager: NSObject, ObservableObject {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 300_000_000)
             self.requestStateData()
+            // ★ 首次也读 E2 参数帧，否则充放电开关一直停留在默认"开"
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            self.requestSettingData()
             self.startRefreshTimer()
         }
     }
@@ -270,10 +283,14 @@ final class BLEManager: NSObject, ObservableObject {
         stopRefreshTimer()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 6.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.requestStateData()
+                guard let self = self else { return }
+                self.requestStateData()
+                // ★ E1(实时) 与 E2(参数) 交替读：E2 携带充放电 MOS 开关状态
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                self.requestSettingData()
             }
         }
-        appendLog("⏱ 已启动 6 秒周期刷新")
+        appendLog("⏱ 已启动 6 秒周期刷新（E1实时 + E2开关）")
     }
 
     private func stopRefreshTimer() {
@@ -359,8 +376,9 @@ final class BLEManager: NSObject, ObservableObject {
                 appendLog("⚠️ 残缺帧(\(bytes.count)B,\(tagCount)字段) 仅合并有效字段，保留上次数据")
             }
         } else {
-            // E2 参数帧：提取串口/固件等辅助信息（若有）
+            // ★ E2 参数帧：读取充放电 MOS 开关真实状态 + 固件等辅助信息
             BMSParser.parseE2Info(bytes, into: &latestState)
+            appendLog("🔌 E2回读: 充电开关=\(latestState.chargeSwitch ? "开" : "关") 放电开关=\(latestState.dischargeSwitch ? "开" : "关")")
         }
     }
 
@@ -716,7 +734,11 @@ struct BMSParser {
         return st
     }
 
-    /// 从 E2 参数帧提取辅助信息（序列号/固件，如果 E2 里也带）
+    /// 从 E2 参数帧提取：★充放电 MOS 开关真实状态★ + 序列号/固件
+    /// 实证（nRF 抓包 2026-12-10）：
+    ///   tag 0x16 = 充电 MOS 开关，值 01=开 / 00=关（对应写命令 settingset0016010[1|0]）
+    ///   tag 0x17 = 放电 MOS 开关，值 01=开 / 00=关（对应写命令 settingset0017010[1|0]）
+    /// 开关状态只在 E2 出现，E1 实时帧没有 —— 必须读 settingread 才能实时显示。
     static func parseE2Info(_ bytes: [UInt8], into state: inout BMSState) {
         guard bytes.count >= 6 else { return }
         var i = 6
@@ -727,8 +749,18 @@ struct BMSParser {
             let valStart = i + 3
             guard len > 0, valStart + len <= bytes.count else { i += 1; continue }
             let val = Array(bytes[valStart..<(valStart + len)])
-            if tag == 0x37 && state.firmware.isEmpty { state.firmware = ascii(val) }
-            if tag == 0x31 && state.serial.isEmpty { state.serial = ascii(val) }
+            switch tag {
+            case 0x16: // 充电 MOS：01=开, 00=关（异常值忽略，避免误判）
+                if val[0] == 0x00 || val[0] == 0x01 { state.chargeSwitch = val[0] == 0x01 }
+            case 0x17: // 放电 MOS：01=开, 00=关（异常值忽略）
+                if val[0] == 0x00 || val[0] == 0x01 { state.dischargeSwitch = val[0] == 0x01 }
+            case 0x37:
+                if state.firmware.isEmpty { state.firmware = ascii(val) }
+            case 0x31:
+                if state.serial.isEmpty { state.serial = ascii(val) }
+            default:
+                break
+            }
             i = valStart + len
         }
     }
