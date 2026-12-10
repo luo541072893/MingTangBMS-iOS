@@ -306,12 +306,23 @@ final class BLEManager: NSObject, ObservableObject {
             var frame = Array(byteBuffer[..<e])
             byteBuffer.removeFirst(e + end.count)
 
-            // 丢弃帧头之前的杂字节（含前一帧残留的 00 / 分片续传）
-            // ★ 帧头首字节是 0xE1(E1实时帧) 或 0xE2(E2参数帧)，不是 ASCII 'E'(0x45)！
-            //   之前误用 0x45 导致整帧被删空、零帧。
-            while !frame.isEmpty && frame[0] != 0xE1 && frame[0] != 0xE2 {
-                frame.removeFirst()
+            // ★ 用 4 字节帧头签名定位，而不是单字节 0xE1/E2：
+            //   续包/buffer 残留里可能碰巧出现 0xE1，单字节判断会误起帧 → 残缺帧。
+            //   完整帧头固定为 E1 11 00 02 …（实时）或 E2 11 00 02 …（参数）。
+            let e1Sig: [UInt8] = [0xE1, 0x11, 0x00, 0x02]
+            let e2Sig: [UInt8] = [0xE2, 0x11, 0x00, 0x02]
+            var headIdx: Int? = nil
+            var j = 0
+            while j + 4 <= frame.count {
+                let sig = Array(frame[j..<(j + 4)])
+                if sig == e1Sig || sig == e2Sig { headIdx = j; break }
+                j += 1
             }
+            guard let h = headIdx else {
+                appendLog("⚠️ 丢弃无完整帧头的数据段(\(frame.count)B)")
+                continue
+            }
+            frame = Array(frame[h...])
             guard frame.count >= 6 else { continue }
             processFrame(frame)
         }
@@ -333,14 +344,58 @@ final class BLEManager: NSObject, ObservableObject {
 
         if isE1 {
             let parsed = BMSParser.parseE1(bytes)
-            // E1 实时字段只在有效时覆盖，避免 00 帧清空显示
-            if parsed.packVoltage > 0 || parsed.soc > 0 {
-                latestState = parsed
+            // ★ 关键修复（根治"有数据一下又没了"）：
+            //   日志里 E1 帧长忽大忽小（394/526/197B）= BLE 分包偶发丢失的残缺帧。
+            //   旧代码用「整体替换 latestState = parsed」，残缺帧缺了后半段字段
+            //   （电流/SOC/容量），一替换就把它们抹成 0，界面随即清空。
+            //   现在一律走字段级合并：每个字段按「本帧是否解析到该 tag」决定是否覆盖——
+            //   · 完整帧所有 tag 都在 → 正常刷新（含合法归零，如电流静置=0、SOC 变化）
+            //   · 残缺帧缺的 tag → 保留上一次的值，绝不清空
+            let tagCount = parsed.rawFields.count
+            mergeE1Fields(parsed)
+            if tagCount >= 12 {
+                appendLog("📊 完整帧应用: \(String(format:"%.2f", parsed.packVoltage))V / \(String(format:"%.0f", parsed.soc))% (\(tagCount)字段)")
+            } else {
+                appendLog("⚠️ 残缺帧(\(bytes.count)B,\(tagCount)字段) 仅合并有效字段，保留上次数据")
             }
         } else {
             // E2 参数帧：提取串口/固件等辅助信息（若有）
             BMSParser.parseE2Info(bytes, into: &latestState)
         }
+    }
+
+    /// 残缺 E1 帧的字段级合并：只覆盖"本帧确实解析到的 tag"，按 rawFields 的 tag 存在性判断，
+    /// 而不是按值 >0 —— 因为电流=0（静置）、SOC=0 都是合法值，不能被误当成"字段缺失"。
+    private func mergeE1Fields(_ p: BMSState) {
+        var s = latestState
+        let tags = Set(p.rawFields.map { $0.id })
+        func has(_ tag: UInt8) -> Bool { tags.contains(tag) }
+        if has(0x03) { s.cellCount = p.cellCount }
+        if has(0x04) { s.cellVoltages = p.cellVoltages }
+        if has(0x05) { s.cellMaxmV = p.cellMaxmV }
+        if has(0x06) { s.cellMinmV = p.cellMinmV }
+        if has(0x0A) { s.packVoltage = p.packVoltage }
+        // 电流：tag 存在即覆盖（0A 静置是合法值）。0D=充电、0F=放电，二者取其一有值即更新方向
+        if has(0x0D) || has(0x0F) {
+            s.chargeCurrent = p.chargeCurrent
+            s.dischargeCurrent = p.dischargeCurrent
+            s.current = p.current
+        }
+        if has(0x1B) { s.temperature = p.temperature }
+        if !p.temperatures.isEmpty { s.temperatures = p.temperatures }
+        if has(0x24) { s.fullCapacity = p.fullCapacity }
+        if has(0x25) { s.remainingCapacity = p.remainingCapacity }
+        if has(0x26) { s.soc = p.soc }
+        if has(0x31) { s.serial = p.serial; s.imei = p.imei }
+        if has(0x37) { s.firmware = p.firmware }
+        if has(0x3A) { s.deviceId = p.deviceId }
+        if has(0x28) { s.modelCode = p.modelCode }
+        if has(0x33) { s.simState = p.simState }
+        if has(0x34) { s.gsmSignal = p.gsmSignal }
+        if has(0x35) { s.netState = p.netState }
+        if has(0x36) { s.gpsFixed = p.gpsFixed; s.gpsCount = p.gpsCount; s.epoState = p.epoState }
+        if !p.faultCounters.isEmpty { s.faultCounters = p.faultCounters }
+        latestState = s
     }
 }
 
