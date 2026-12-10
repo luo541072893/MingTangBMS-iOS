@@ -29,30 +29,22 @@ final class TowerBLEManager: NSObject, ObservableObject {
     @Published private(set) var authenticated = false
     @Published private(set) var pollCount = 0
     @Published private(set) var rawFrames: [String] = []
-    /// 额定容量兜底值：铁塔板 8909 容量帧在待机时(state=02)读不到额定 Ah，
-    /// 用户确认这些板标称 30Ah，故默认 30Ah，连上即有数，无需手动设置。
-    static let defaultCapacityAh: Double = 30
-    /// 手动设置的额定容量（按设备名持久化；未设置时用默认 30Ah）
-    @Published private(set) var manualCapacity: Double = defaultCapacityAh
+    /// 额定容量：★ 绝不写死。只从 8909 帧 [10:11] 真实读取（20A板读到20、30A板读到30）。
+    /// 读不到（待机帧全 0）时为 0，UI 显示"—"，用户可手动设置标称值并按设备名持久化。
+    @Published private(set) var manualCapacity: Double = 0
 
-    /// 有效额定容量：8909 读到的优先，否则用手动/默认容量
+    /// 有效额定容量：8909 帧真实读到的优先，否则用用户手动设置的标称值
     var effectiveFullCapacity: Double { data.fullCapacity > 0 ? data.fullCapacity : manualCapacity }
-    /// 有效剩余容量：有 8909 帧时用其计算值，否则 额定容量 × 实时 SOC
+    /// 有效剩余容量：有 8909 帧时用其计算值，否则 手动额定容量 × 实时 SOC
     var effectiveRemainingCapacity: Double {
         data.fullCapacity > 0 ? data.remainingCapacity : manualCapacity * data.soc / 100.0
     }
 
     private func capacityKey(_ name: String) -> String { "tower_manual_cap_\(name)" }
     func loadManualCapacity() {
-        guard let n = connected?.name else { manualCapacity = Self.defaultCapacityAh; return }
-        let ud = UserDefaults.standard
-        if ud.object(forKey: capacityKey(n)) == nil {
-            // 首次连接：写入默认 30Ah，之后用户可在容量设置里改
-            manualCapacity = Self.defaultCapacityAh
-            ud.set(Self.defaultCapacityAh, forKey: capacityKey(n))
-        } else {
-            manualCapacity = ud.double(forKey: capacityKey(n))
-        }
+        guard let n = connected?.name else { manualCapacity = 0; return }
+        // 仅读取用户手动设置过的标称值；没有就是 0（不伪造默认值）
+        manualCapacity = UserDefaults.standard.double(forKey: capacityKey(n))
     }
     func setManualCapacity(_ ah: Double) {
         guard ah > 0, let n = connected?.name else { return }
@@ -62,7 +54,7 @@ final class TowerBLEManager: NSObject, ObservableObject {
     func clearManualCapacity() {
         guard let n = connected?.name else { return }
         UserDefaults.standard.removeObject(forKey: capacityKey(n))
-        manualCapacity = Self.defaultCapacityAh
+        manualCapacity = 0
     }
 
     private var central: CBCentralManager!
@@ -248,27 +240,15 @@ final class TowerBLEManager: NSObject, ObservableObject {
     }
 
     private func parse8909(_ b: [UInt8]) {
-        // [2]==0x02 待机 → 后面全 0，丢弃
-        guard b[2] == 0x03 else { return }
-        // ★★ 真机抓包铁证（2026-12-06）：8909 帧的电压/电流/SOC 是固件写死的
-        //   样例值，seq 52/53 在变但 05DC/1C84/0055/0BB8 恒定，与协议文档第94行
-        //   样例一字不差 → 73V/15A放电/85% 全是假数据！646 用户看到的"电压/充电电流
-        //   错误"正是被这个假值污染。
-        //   真正实时的是 8902 帧（67.76→68.05V、-2.83A充电、97%），故 8909 降级为
-        //   「只提供额定容量 Ah」，电压/电流/SOC 一律交由 parse8902 权威写入。
-        //   镜像一致性仅用于判断这是不是一条合法的 8909 容量帧（防错位帧刷容量）。
-        let curMain = Int16(bitPattern: be16(b, 4))
-        let curMirror = Int16(bitPattern: be16(b, 18))
-        guard abs(Int(curMain) - Int(curMirror)) <= 3 else { return }
-        let voltMirror = be16(b, 12)
-        if voltMirror > 0 && abs(Int(be16(b, 6)) - Int(voltMirror)) > 5 { return }
-
-        var new = data
+        // ★ 额定容量是每块板不同的真实数据（20A板=20、30A板=30），只从 [10:11] 读取，
+        //   绝不写死。不再用 `guard b[2]==0x03` 把待机帧一刀切——部分板 state 标 02
+        //   但容量寄存器 [10:11] 仍有真实值；只要该字段非 0 就采信。
+        //   8909 的电压/电流/SOC 是固件样例值（seq 变而数据恒定），一律不采信，
+        //   电压/电流/SOC 由 parse8902 实时权威写入。
         let capAh = Double(be16(b, 10)) * 0.01
-        // 额定容量只在 8909 帧：[10:11]=0BB8→30.00Ah（646 已验证正确）
+        var new = data
         if capAh > 0 { new.fullCapacity = capAh }
         if new.fullCapacity > 0 {
-            // 剩余容量用 8902 的实时 SOC 计算（new.soc 已由 parse8902 写入）
             let socForCap = new.soc > 0 ? new.soc : Double(be16(b, 8))
             new.remainingCapacity = new.fullCapacity * socForCap / 100.0
         }

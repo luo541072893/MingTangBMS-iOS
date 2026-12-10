@@ -960,8 +960,10 @@ struct TowerStatusPage: View {
                             showCapacityEdit = true
                         } label: {
                             HStack(spacing: 5) {
-                                Text(String(format: "%.2f / %.2f Ah",
-                                            tower.effectiveRemainingCapacity, tower.effectiveFullCapacity))
+                                Text(tower.effectiveFullCapacity > 0
+                                     ? String(format: "%.2f / %.2f Ah",
+                                              tower.effectiveRemainingCapacity, tower.effectiveFullCapacity)
+                                     : "额定容量 — · 点此设置")
                                     .font(.system(size: 15, weight: .bold)).foregroundColor(Theme.txt)
                                 Image(systemName: "pencil.circle").font(.system(size: 12))
                                     .foregroundColor(Theme.purple)
@@ -1002,7 +1004,7 @@ struct TowerStatusPage: View {
             Button("清除") { tower.clearManualCapacity() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("铁塔板待机时读不到额定 Ah，已默认按 30Ah 计算（剩余 = 30 × 实时 SOC）。如与实际不符可在此修改，按设备名保存。")
+            Text("额定容量从保护板帧实时读取（不同板可能是 20Ah 或 30Ah）。若板子待机读不到，可在此手动输入标称 Ah，剩余容量 = 标称 × 实时 SOC。按设备名保存。")
         }
     }
     private func twPill(_ k: String, _ v: String) -> some View {

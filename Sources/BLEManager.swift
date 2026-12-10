@@ -20,22 +20,20 @@ final class BLEManager: NSObject, ObservableObject {
     static let cmdSettingRead = "settingread"
     /// 帧尾 [END]
     static let frameEndBytes: [UInt8] = [0x5B, 0x45, 0x4E, 0x44, 0x5D]
-    /// 明唐板白名单：与官方明唐 App (FragmentBt.twoGPro) 完全一致的全部 B 系列型号
-    static let bmsModels = [
-        "B101N", "B104N", "B105N", "B108N", "B109N", "B121N", "B128N",
-        "B201N", "B202N", "B203N", "B205N", "B301N", "B302N", "B303N",
-        "B312N", "B321N", "B501N", "B506N", "B507N", "B508N", "B516N",
-        "B518N", "B526N", "B528N", "B529N", "B530N", "B534N", "B536N",
-        "B556N", "B558N", "B312A"
+    /// 明唐板白名单：用型号前 4 位（官方 twoGPro 全部型号的前缀 + 用户补充 B563）。
+    /// 逐个枚举完整型号永远会漏（官方 App 就没有 B563），改为前 4 位前缀一网打尽。
+    static let bmsPrefixes = [
+        "B101", "B104", "B105", "B108", "B109", "B121", "B128",
+        "B201", "B202", "B203", "B205", "B301", "B302", "B303",
+        "B312", "B321", "B501", "B506", "B507", "B508", "B516",
+        "B518", "B526", "B528", "B529", "B530", "B534", "B536",
+        "B556", "B558", "B563"
     ]
-    /// 白名单匹配：官方 twoGPro 数组 31 个型号，deviceNameInArry 用 contains 子串匹配。
-    /// 这里做双保险——完整型号(如 B321N) 或 4 位前缀(如 B321) 任一命中即可，
-    /// 兼容广播名带结尾字母(B321N250101)和不带(B321B2821170)两种命名。
+    /// 白名单匹配：广播名包含任一前 4 位型号前缀即命中（与官方 contains 语义一致）。
+    /// 兼容 B321N250101、B321B2821170、B563... 等所有带后缀的广播命名。
     static func isBMSName(_ name: String) -> Bool {
         let u = name.uppercased()
-        return bmsModels.contains { model in
-            u.contains(model) || u.contains(String(model.prefix(4)))
-        }
+        return bmsPrefixes.contains { u.contains($0) }
     }
 
     // MARK: - 发布状态
@@ -365,7 +363,7 @@ extension BLEManager: CBCentralManagerDelegate {
             let name = peripheral.name
                 ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
                 ?? "未知设备"
-            // ★ 与官方明唐 App 一致：只认 twoGPro 全部 B 系列型号，过滤周围其它 BLE 设备
+            // ★ 白名单：型号前 4 位前缀（含 B563），过滤周围其它 BLE 设备
             guard Self.isBMSName(name) else { return }
             if self.discoveredDevices.contains(where: { $0.peripheral.identifier == peripheral.identifier }) {
                 return
