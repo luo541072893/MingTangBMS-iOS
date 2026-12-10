@@ -975,6 +975,11 @@ struct TowerStatusPage: View {
                                 Capsule().fill(Theme.gradCyanGreen).frame(width: g.size.width * CGFloat(min(d.soc, 100)/100))
                             }
                         }.frame(height: 8)
+                        // ★ 容量来源铁证：直接显示板上报的寄存器原始值，非写死
+                        Text(tower.lastCapacityRaw > 0
+                             ? String(format: "板上报寄存器 0x%04X → %.2f Ah（真值）", tower.lastCapacityRaw, Double(tower.lastCapacityRaw) * 0.01)
+                             : "板上报寄存器 0x0000 · 待机/未配置，可手动设置")
+                            .font(.system(size: 9, design: .monospaced)).foregroundColor(tower.lastCapacityRaw > 0 ? Theme.green : Theme.amber)
                         HStack {
                             Text(d.temperature != 0 ? String(format: "%.0f℃", d.temperature) : "温度 —")
                                 .font(.system(size: 10)).foregroundColor(Theme.sub)
@@ -1147,6 +1152,7 @@ struct DiagnosticView: View {
                             diagRow("设备", tower.connected?.name ?? "(未连接)")
                             diagRow("轮询次数", "\(tower.pollCount)")
                             diagRow("帧 8909/8902/电芯", "\(tower.data.frame8909)/\(tower.data.frame8902)/\(tower.data.frameCells)")
+                            diagRow("容量寄存器[10:11]", String(format: "0x%04X → %.2f Ah", tower.lastCapacityRaw, Double(tower.lastCapacityRaw) * 0.01))
                             if !tower.rawFrames.isEmpty {
                                 diagRow("原始帧(\(tower.rawFrames.count))", tower.rawFrames.joined(separator: "\n"))
                             }
@@ -1202,6 +1208,7 @@ struct DiagnosticView: View {
         out.append("=== 铁塔天邦达 V16 ===")
         out.append("状态:\(tower.connState.rawValue) 鉴权:\(tower.authenticated) 设备:\(tower.connected?.name ?? "无")")
         out.append("轮询:\(tower.pollCount) 帧:\(tower.data.frame8909)/\(tower.data.frame8902)/\(tower.data.frameCells)")
+        out.append(String(format: "容量寄存器[10:11]:0x%04X → %.2f Ah", tower.lastCapacityRaw, Double(tower.lastCapacityRaw) * 0.01))
         out.append(contentsOf: tower.rawFrames)
         out.append(contentsOf: tower.log)
         return out.joined(separator: "\n")

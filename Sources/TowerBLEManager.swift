@@ -29,6 +29,8 @@ final class TowerBLEManager: NSObject, ObservableObject {
     @Published private(set) var authenticated = false
     @Published private(set) var pollCount = 0
     @Published private(set) var rawFrames: [String] = []
+    /// 最近一次 8909 容量帧 [10:11] 原始寄存器值（诊断用，证明额定 Ah 来自帧而非写死）
+    @Published private(set) var lastCapacityRaw: UInt16 = 0
     /// 额定容量：★ 绝不写死。只从 8909 帧 [10:11] 真实读取（20A板读到20、30A板读到30）。
     /// 读不到（待机帧全 0）时为 0，UI 显示"—"，用户可手动设置标称值并按设备名持久化。
     @Published private(set) var manualCapacity: Double = 0
@@ -133,6 +135,7 @@ final class TowerBLEManager: NSObject, ObservableObject {
         data = TowerData()
         pollCount = 0
         rawFrames = []
+        lastCapacityRaw = 0
     }
 
     // MARK: 鉴权 + 轮询
@@ -205,8 +208,9 @@ final class TowerBLEManager: NSObject, ObservableObject {
     /// 8909 帧识别：标准帧头 0x0B；或用帧内镜像一致性识别非标准帧头
     /// 镜像结构：SOC[8:9] == SOC 镜像[14:15]/[16:17]，电压[6:7] ≈ 总压镜像[12:13]
     private func is8909Frame(_ b: [UInt8]) -> Bool {
-        // 0x0B 标准头；0x0C 为 722 等板容量帧的非标准头（修 bug：此前未识别）
-        if b[0] == 0x0B || b[0] == 0x0C { return true }
+        // ★ 容量帧首字节在各板并不统一：646=0x0A、722=0x0B、历史还见 0x0C。
+        //   这三版首字节都是合法容量帧头，不能漏判（旧代码只认 0B/0C，646 靠镜像侥幸命中）。
+        if b[0] == 0x0A || b[0] == 0x0B || b[0] == 0x0C { return true }
         let soc = be16(b, 8), socMir1 = be16(b, 14), socMir2 = be16(b, 16)
         let volt = be16(b, 6), voltMir = be16(b, 12)
         // SOC 在 0~100 且与镜像相等（至少一处），电压在 20~120V (be16 2000~12000) 且与镜像接近
@@ -245,7 +249,9 @@ final class TowerBLEManager: NSObject, ObservableObject {
         //   但容量寄存器 [10:11] 仍有真实值；只要该字段非 0 就采信。
         //   8909 的电压/电流/SOC 是固件样例值（seq 变而数据恒定），一律不采信，
         //   电压/电流/SOC 由 parse8902 实时权威写入。
-        let capAh = Double(be16(b, 10)) * 0.01
+        // 记录原始寄存器值（含 0），供诊断确认"板子实际上报了什么"——这是非写死的铁证
+        lastCapacityRaw = be16(b, 10)
+        let capAh = Double(lastCapacityRaw) * 0.01
         var new = data
         if capAh > 0 { new.fullCapacity = capAh }
         if new.fullCapacity > 0 {
