@@ -37,7 +37,7 @@ enum LabelRenderer {
         drawText(ctx, "NO.\(shortId)", x: w - pad - 120, y: 16, size: smallSize, bold: false, color: .white, align: .right, width: 120)
 
         var y = 56
-        let rowH = max(28, Int((CGFloat(h - 95) / 6.2)))
+        let rowH = max(28, (h - 95) / 6)
 
         // 顾客
         drawLine(ctx, x1: pad, y: y + rowH - 3, x2: w - pad, y: y + rowH - 3, width: 1)
@@ -70,8 +70,9 @@ enum LabelRenderer {
         drawText(ctx, "保修至：\(end)", x: pad, y: y + 3, size: bodySize, bold: true)
         y += rowH
 
-        if y + smallSize + 6 < h - 8 {
-            drawText(ctx, "\(Self.shortDate(s.date))  ·  凭此标签享受保修服务", x: pad, y: h - smallSize - 12, size: smallSize, bold: false)
+        let footerY = Int(CGFloat(h) - smallSize - 12)
+        if y + Int(smallSize) + 6 < footerY {
+            drawText(ctx, "\(Self.shortDate(s.date))  ·  凭此标签享受保修服务", x: pad, y: footerY, size: smallSize, bold: false)
         }
         return finishContext(ctx, width: w)
     }
@@ -90,7 +91,7 @@ enum LabelRenderer {
         drawText(ctx, "进货·芯片", x: pad, y: 12, size: titleSize, bold: true, color: .white)
 
         var y = 58
-        let rowH = max(28, Int((CGFloat(h - 95) / 5.2)))
+        let rowH = max(28, (h - 95) / 5)
         func sep() { drawLine(ctx, x1: pad, y: y + rowH - 3, x2: w - pad, y: y + rowH - 3, width: 1) }
 
         drawText(ctx, "型号：\(p.chipModel.isEmpty ? "—" : p.chipModel)", x: pad, y: y + 3, size: bodySize + 2, bold: true)
@@ -107,7 +108,7 @@ enum LabelRenderer {
             drawText(ctx, "供应商：\(p.supplier)", x: pad, y: y + 3, size: smallSize + 2, bold: false)
             y += rowH
         }
-        drawText(ctx, "\(Self.shortDate(p.date))  ·  进货入库标签", x: pad, y: h - smallSize - 12, size: smallSize, bold: false)
+        drawText(ctx, "\(Self.shortDate(p.date))  ·  进货入库标签", x: pad, y: Int(CGFloat(h) - smallSize - 12), size: smallSize, bold: false)
 
         return finishContext(ctx, width: w)
     }
@@ -182,11 +183,11 @@ enum LabelRenderer {
         }
     }
 
-    private static func drawLine(ctx: CGContext, x1: Int, y: Int, x2: Int, y2: Int, width: CGFloat) {
+    private static func drawLine(_ ctx: CGContext, x1: Int, y: Int, x2: Int, y: Int, width: CGFloat) {
         ctx.setStrokeColor(UIColor.black.cgColor)
         ctx.setLineWidth(width)
         ctx.move(to: CGPoint(x: x1, y: y))
-        ctx.addLine(to: CGPoint(x: x2, y: y2))
+        ctx.addLine(to: CGPoint(x: x2, y: y))
         ctx.strokePath()
     }
 
