@@ -40,7 +40,7 @@ enum LabelRenderer {
         let rowH = max(28, (h - 95) / 6)
 
         // 顾客
-        drawLine(ctx, x1: pad, y: y + rowH - 3, x2: w - pad, y: y + rowH - 3, width: 1)
+        drawLine(ctx, x1: pad, y: y + rowH - 3, x2: w - pad, y2: y + rowH - 3, width: 1)
         drawText(ctx, "顾客：\(s.customerName.isEmpty ? "—" : s.customerName)", x: pad, y: y + 3, size: bodySize, bold: true)
         if !s.customerPhone.isEmpty {
             drawText(ctx, s.customerPhone, x: w - pad - 170, y: y + 3, size: bodySize, bold: false, align: .right, width: 170)
@@ -48,25 +48,25 @@ enum LabelRenderer {
         y += rowH
 
         // 扩容硬盘型号
-        drawLine(ctx, x1: pad, y: y + rowH - 3, x2: w - pad, y: y + rowH - 3, width: 1)
+        drawLine(ctx, x1: pad, y: y + rowH - 3, x2: w - pad, y2: y + rowH - 3, width: 1)
         drawText(ctx, "硬盘：\(s.diskModel.isEmpty ? "—" : s.diskModel)", x: pad, y: y + 3, size: bodySize, bold: true)
         y += rowH
 
         // 芯片型号（若有）
         if !s.chipModel.isEmpty {
-            drawLine(ctx, x1: pad, y: y + rowH - 3, x2: w - pad, y: y + rowH - 3, width: 1)
+            drawLine(ctx, x1: pad, y: y + rowH - 3, x2: w - pad, y2: y + rowH - 3, width: 1)
             drawText(ctx, "芯片：\(s.chipModel)", x: pad, y: y + 3, size: bodySize, bold: false)
             y += rowH
         }
 
         // 价格 + 保修
-        drawLine(ctx, x1: pad, y: y + rowH - 3, x2: w - pad, y: y + rowH - 3, width: 1)
+        drawLine(ctx, x1: pad, y: y + rowH - 3, x2: w - pad, y2: y + rowH - 3, width: 1)
         drawText(ctx, "金额：\(fmtMoney(s.price))", x: pad, y: y + 3, size: bodySize, bold: true)
         drawText(ctx, "保修 \(s.warrantyMonths) 个月", x: w - pad - 170, y: y + 3, size: smallSize, bold: false, align: .right, width: 170)
         y += rowH
 
         let end = s.warrantyEnd.isEmpty ? warrantyDateString(s.date, months: s.warrantyMonths) : s.warrantyEnd
-        drawLine(ctx, x1: pad, y: y + rowH - 3, x2: w - pad, y: y + rowH - 3, width: 1)
+        drawLine(ctx, x1: pad, y: y + rowH - 3, x2: w - pad, y2: y + rowH - 3, width: 1)
         drawText(ctx, "保修至：\(end)", x: pad, y: y + 3, size: bodySize, bold: true)
         y += rowH
 
@@ -92,7 +92,7 @@ enum LabelRenderer {
 
         var y = 58
         let rowH = max(28, (h - 95) / 5)
-        func sep() { drawLine(ctx, x1: pad, y: y + rowH - 3, x2: w - pad, y: y + rowH - 3, width: 1) }
+        func sep() { drawLine(ctx, x1: pad, y: y + rowH - 3, x2: w - pad, y2: y + rowH - 3, width: 1) }
 
         drawText(ctx, "型号：\(p.chipModel.isEmpty ? "—" : p.chipModel)", x: pad, y: y + 3, size: bodySize + 2, bold: true)
         sep(); y += rowH
@@ -183,11 +183,11 @@ enum LabelRenderer {
         }
     }
 
-    private static func drawLine(_ ctx: CGContext, x1: Int, y: Int, x2: Int, y: Int, width: CGFloat) {
+    private static func drawLine(_ ctx: CGContext, x1: Int, y: Int, x2: Int, y2: Int, width: CGFloat) {
         ctx.setStrokeColor(UIColor.black.cgColor)
         ctx.setLineWidth(width)
         ctx.move(to: CGPoint(x: x1, y: y))
-        ctx.addLine(to: CGPoint(x: x2, y: y))
+        ctx.addLine(to: CGPoint(x: x2, y: y2))
         ctx.strokePath()
     }
 
