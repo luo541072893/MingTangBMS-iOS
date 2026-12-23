@@ -198,11 +198,28 @@ final class TowerBLEManager: NSObject, ObservableObject {
         else if bytes.count >= 20, is8909Frame(bytes) {
             parse8909(bytes)
         }
-        // 3) 8902 状态帧：0x01 头，16B（电压/电流/SOC/温度/串数）
-        else if head == 0x01 && bytes.count >= 16 {
+        // 3) 8902 状态帧：不再依赖固定帧头 0x01（722/485 等板会发 0x00 头的状态帧，
+        //    带真实电流的帧恰好是 0x00 头时被旧代码整帧丢弃 → 显示无电流）。
+        //    改用帧结构特征识别，电压/电流/SOC/串数布局一致即采信。
+        else if is8902Frame(bytes) {
             parse8902(bytes)
         }
         recordFrame(head, bytes)
+    }
+
+    /// 8902 状态帧结构识别（16~17B）：
+    /// [1:2]总压 20~120V(2000~12000)、[3:4]电流补码、[5]SOC 0~100、
+    /// [9:11]温度、[13]串数。排除全 0 / 全 FF 待机帧，兼容帧头 0x00/0x01 及任意值。
+    private func is8902Frame(_ b: [UInt8]) -> Bool {
+        guard b.count >= 16 && b.count <= 17 else { return false }
+        let volt = be16(b, 1)
+        let soc = Int(b[5])
+        let cells = Int(b[13])
+        let allSame = b.allSatisfy { $0 == b[0] }
+        let voltOK = volt >= 2000 && volt <= 12000
+        let socOK = soc <= 100
+        let cellsOK = cells == 0 || (cells >= 4 && cells <= 40)
+        return voltOK && socOK && cellsOK && !allSame
     }
 
     /// 8909 帧识别：标准帧头 0x0B；或用帧内镜像一致性识别非标准帧头
