@@ -18,10 +18,13 @@ struct Purchase: Identifiable, Codable, Hashable {
 struct Sale: Identifiable, Codable, Hashable {
     var id = UUID()
     var date: Date = Date()
-    var customerName: String = ""   // 顾客姓名
-    var customerPhone: String = ""  // 顾客电话
+    var customerName: String = ""   // 用户名（模版“用户名”）
+    var contactName: String = ""    // 联系人姓名（模版“联系人”）
+    var customerPhone: String = ""  // 联系电话
     var chipModel: String = ""      // 关联芯片型号（用于扣库存/算成本）
-    var diskModel: String = ""      // 扩容项目用的硬盘型号
+    var diskModel: String = ""      // 型号（模版“型号”，扩容硬盘/设备型号）
+    var project: String = ""        // 项目（模版“项目”，如 三星5.1 64G）
+    var expressNo: String = ""      // 快递单号（可扫码识别）
     var price: Double = 0           // 成交价
     var warrantyMonths: Int = 12    // 保修时长（月）
     var warrantyEnd: String = ""    // 保修截止日期 YYYY-MM-DD（可手动指定）
@@ -163,9 +166,9 @@ final class DataStore: ObservableObject {
             text += "\(df.string(from: p.date)),\(csv(p.chipModel)),\(p.unitPrice),\(p.quantity),\(p.total),\(csv(p.supplier)),\(csv(p.note))\n"
         }
         text += "\n【出货记录】\n"
-        text += "日期,顾客姓名,顾客电话,芯片型号,扩容硬盘型号,售价,数量,保修(月),保修截止,备注\n"
+        text += "日期,用户名,联系人,联系电话,型号,项目,快递单号,芯片型号,售价,数量,保修(月),保修截止,备注\n"
         for s in sales.sorted(by: { $0.date > $1.date }) {
-            text += "\(df.string(from: s.date)),\(csv(s.customerName)),\(csv(s.customerPhone)),\(csv(s.chipModel)),\(csv(s.diskModel)),\(s.price),\(s.quantity),\(s.warrantyMonths),\(csv(s.warrantyEnd)),\(csv(s.note))\n"
+            text += "\(df.string(from: s.date)),\(csv(s.customerName)),\(csv(s.contactName)),\(csv(s.customerPhone)),\(csv(s.diskModel)),\(csv(s.project)),\(csv(s.expressNo)),\(csv(s.chipModel)),\(s.price),\(s.quantity),\(s.warrantyMonths),\(csv(s.warrantyEnd)),\(csv(s.note))\n"
         }
         text += "\n【库存汇总】\n"
         text += "芯片型号,进货数,出货数,库存数,平均进价,库存货值\n"
@@ -197,6 +200,29 @@ final class DataStore: ObservableObject {
 private struct StoreSnapshot: Codable {
     var purchases: [Purchase]
     var sales: [Sale]
+}
+
+// MARK: - 标签模版配置（店名/感谢语/收货地址，可编辑并持久化）
+
+struct TemplateConfig: Codable {
+    var shopTitle: String = "创客空间-专注于扩容"
+    var shopMark: String = "创客空间"
+    var shopSub: String = "MAKERSPACE"
+    var thanks: String = "感谢您的支持，收到货物之后尽测试，如有不明之处请及时联系我我竭诚为你服务"
+    var recvName: String = "毕锦"
+    var recvAddress: String = "河南省安阳市文峰区长江大道中所屯社区(长江大道南150米)（腾运世元20号楼21层）"
+
+    static let key = "jxc_template_config"
+    static func load() -> TemplateConfig {
+        if let data = UserDefaults.standard.data(forKey: key),
+           let c = try? JSONDecoder().decode(TemplateConfig.self, from: data) { return c }
+        return TemplateConfig()
+    }
+    func save() {
+        if let data = try? JSONEncoder().encode(self) {
+            UserDefaults.standard.set(data, forKey: Self.key)
+        }
+    }
 }
 
 // MARK: - 通用格式化

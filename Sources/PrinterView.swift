@@ -5,6 +5,8 @@ struct PrinterView: View {
     @AppStorage("labelSizeIdx") var labelSizeIdx = 0
     @AppStorage("printCopies") var printCopies = 1
     @State private var showLogs = false
+    @State private var cfg = TemplateConfig.load()
+    @State private var showTemplateEdit = false
 
     var body: some View {
         NavigationView {
@@ -93,6 +95,32 @@ struct PrinterView: View {
                     }
                     .padding(14).glassCard()
 
+                    // 收货地址标签 + 模版设置
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("收货地址标签").font(.system(size: 14, weight: .bold)).foregroundColor(Theme.txt)
+                            Spacer()
+                            Button("编辑模版") { showTemplateEdit = true }
+                                .font(.system(size: 11)).foregroundColor(Theme.cyan)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(cfg.recvName).font(.system(size: 13, weight: .bold)).foregroundColor(Theme.txt)
+                            Text(cfg.recvAddress).font(.system(size: 10)).foregroundColor(Theme.sub)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Button {
+                            printAddressLabel()
+                        } label: {
+                            HStack { Image(systemName: "printer"); Text("打印收货地址标签") }
+                                .font(.system(size: 12, weight: .bold)).foregroundColor(.white)
+                                .frame(maxWidth: .infinity).padding(.vertical, 10)
+                                .background(Theme.grad).cornerRadius(10)
+                        }
+                        Text("模版一（保修标签）与模版二（收货地址）的店名、感谢语、地址均可点「编辑模版」修改并保存。")
+                            .font(.system(size: 9)).foregroundColor(Theme.dim)
+                    }
+                    .padding(14).glassCard()
+
                     // 诊断
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -129,6 +157,62 @@ struct PrinterView: View {
             }
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("打印设置")
+        }
+        .sheet(isPresented: $showTemplateEdit) { TemplateEditView(cfg: $cfg) }
+    }
+
+    private func printAddressLabel() {
+        guard printer.state.contains("已连接") else {
+            printer.lastResult = "请先连接 B3S 打印机"
+            return
+        }
+        let preset = LabelRenderer.sizePresets[labelSizeIdx]
+        let bmp = LabelRenderer.renderAddress(cfg: cfg, wMm: preset.wMm, hMm: preset.hMm)
+        Task { await printer.printLabel(bmp, copies: printCopies) }
+    }
+}
+
+// MARK: - 模版文案编辑
+
+struct TemplateEditView: View {
+    @Binding var cfg: TemplateConfig
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    tfield("标签标题（模版一顶部大字）", text: $cfg.shopTitle)
+                    tfield("右侧 Logo 名称", text: $cfg.shopMark)
+                    tfield("右侧 Logo 英文", text: $cfg.shopSub)
+                    tfield("底部感谢语", text: $cfg.thanks)
+                    Divider().background(Color.white.opacity(0.15))
+                    tfield("收货人姓名（模版二）", text: $cfg.recvName)
+                    tfield("收货地址（模版二）", text: $cfg.recvAddress)
+                    Button {
+                        cfg.save()
+                        dismiss()
+                    } label: {
+                        Text("保存模版").font(.system(size: 13, weight: .bold)).foregroundColor(.white)
+                            .frame(maxWidth: .infinity).padding(.vertical, 12)
+                            .background(Theme.grad).cornerRadius(10)
+                    }
+                }
+                .padding(16)
+            }
+            .background(Theme.bg.ignoresSafeArea())
+            .navigationTitle("编辑标签模版")
+            .navigationBarItems(trailing: Button("取消") { dismiss() }.foregroundColor(Theme.cyan))
+        }
+    }
+
+    private func tfield(_ title: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 10)).foregroundColor(Theme.sub)
+            TextField("", text: text)
+                .font(.system(size: 13)).foregroundColor(Theme.txt)
+                .padding(10).background(Color.black.opacity(0.3)).cornerRadius(9)
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white.opacity(0.08), lineWidth: 1))
         }
     }
 }

@@ -22,7 +22,7 @@ final class NiimbotPrinter: NSObject, ObservableObject {
     @Published private(set) var logs: [String] = []
     @Published private(set) var isPrinting = false
     @Published private(set) var lastResult: String = ""
-    @Published var density: UInt8 = 3          // 打印浓度 1~5
+    @Published var density: UInt8 = 4          // 打印浓度 1~5（默认 4，更黑更清晰）
     @Published var useB1Task = false           // B3S 默认 v4；老款 B1/B21/D11 需打开
 
     private var central: CBCentralManager!

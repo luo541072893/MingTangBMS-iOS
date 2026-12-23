@@ -162,9 +162,12 @@ struct SaleView: View {
     @Binding var toast: String
 
     @State private var customerName = ""
+    @State private var contactName = ""
     @State private var customerPhone = ""
     @State private var chipModel = ""
     @State private var diskModel = ""
+    @State private var project = ""
+    @State private var expressNo = ""
     @State private var price = ""
     @State private var warrantyMonths = "12"
     @State private var customWarrantyEnd = ""
@@ -172,14 +175,18 @@ struct SaleView: View {
     @State private var date = Date()
     @State private var showDate = false
     @State private var search = ""
+    @State private var showScanner = false
 
     private var filtered: [Sale] {
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return store.sales }
         return store.sales.filter {
             $0.customerName.lowercased().contains(q) ||
+            $0.contactName.lowercased().contains(q) ||
             $0.customerPhone.lowercased().contains(q) ||
             $0.diskModel.lowercased().contains(q) ||
+            $0.project.lowercased().contains(q) ||
+            $0.expressNo.lowercased().contains(q) ||
             $0.chipModel.lowercased().contains(q) ||
             $0.note.lowercased().contains(q) ||
             String($0.id.uuidString.suffix(6)).lowercased().contains(q)
@@ -191,10 +198,47 @@ struct SaleView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("出货登记").font(.system(size: 15, weight: .bold)).foregroundColor(Theme.txt)
+                        Text("出货登记 · 按保修标签模版").font(.system(size: 15, weight: .bold)).foregroundColor(Theme.txt)
+                        field("型号 *（如 LS50AL88U71S）", text: $diskModel, placeholder: "设备/硬盘型号")
+                        field("项目（如 三星5.1 64G）", text: $project, placeholder: "扩容项目")
+                        if !store.knownDiskModels.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(store.knownDiskModels.prefix(12), id: \.self) { m in
+                                        Button(m) { diskModel = m }
+                                        .font(.system(size: 10)).foregroundColor(Theme.amber)
+                                        .padding(.horizontal, 8).padding(.vertical, 5)
+                                        .background(Theme.amber.opacity(0.12)).cornerRadius(8)
+                                    }
+                                }
+                            }
+                        }
+                        field("用户名（如 微信 专题）", text: $customerName, placeholder: "用户名 / 顾客")
                         HStack(spacing: 10) {
-                            field("顾客姓名 *", text: $customerName, placeholder: "姓名")
+                            field("联系人", text: $contactName, placeholder: "姓名")
                             field("联系电话", text: $customerPhone, placeholder: "手机号", keyboard: .phonePad)
+                        }
+                        // 快递单号 + 扫码识别
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("快递单号（可点右侧扫码自动识别）").font(.system(size: 10)).foregroundColor(Theme.sub)
+                            HStack(spacing: 6) {
+                                TextField("扫码或手动输入快递单号", text: $expressNo)
+                                    .keyboardType(.numberPad)
+                                    .font(.system(size: 13)).foregroundColor(Theme.txt)
+                                    .padding(10).background(Color.black.opacity(0.3)).cornerRadius(9)
+                                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white.opacity(0.08), lineWidth: 1))
+                                Button {
+                                    showScanner = true
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "barcode.viewfinder")
+                                        Text("扫码")
+                                    }
+                                    .font(.system(size: 12, weight: .bold)).foregroundColor(.white)
+                                    .padding(.horizontal, 12).padding(.vertical, 10)
+                                    .background(Theme.grad).cornerRadius(9)
+                                }
+                            }
                         }
                         field("芯片型号（扣库存）", text: $chipModel, placeholder: "选填，关联进货型号")
                         if !store.knownChipModels.isEmpty {
@@ -205,19 +249,6 @@ struct SaleView: View {
                                         .font(.system(size: 10)).foregroundColor(Theme.cyan)
                                         .padding(.horizontal, 8).padding(.vertical, 5)
                                         .background(Theme.cyan.opacity(0.12)).cornerRadius(8)
-                                    }
-                                }
-                            }
-                        }
-                        field("扩容硬盘型号 *", text: $diskModel, placeholder: "如：WD SN770 1TB / 三星980 512G")
-                        if !store.knownDiskModels.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(store.knownDiskModels.prefix(12), id: \.self) { m in
-                                        Button(m) { diskModel = m }
-                                        .font(.system(size: 10)).foregroundColor(Theme.amber)
-                                        .padding(.horizontal, 8).padding(.vertical, 5)
-                                        .background(Theme.amber.opacity(0.12)).cornerRadius(8)
                                     }
                                 }
                             }
@@ -259,7 +290,7 @@ struct SaleView: View {
                                 .background(LinearGradient(colors: [Theme.amber, Color.orange], startPoint: .leading, endPoint: .trailing))
                                 .cornerRadius(10)
                         }
-                        .disabled(customerName.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .disabled(diskModel.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                     .padding(14).glassCard()
 
@@ -294,7 +325,15 @@ struct SaleView: View {
                                     }
                                     VStack(alignment: .leading, spacing: 2) {
                                         if !s.diskModel.isEmpty {
-                                            Text("硬盘：\(s.diskModel)").font(.system(size: 11)).foregroundColor(Theme.cyan)
+                                            Text("型号：\(s.diskModel)" + (s.project.isEmpty ? "" : " · 项目：\(s.project)"))
+                                                .font(.system(size: 11)).foregroundColor(Theme.cyan)
+                                        }
+                                        if !s.contactName.isEmpty || !s.customerPhone.isEmpty {
+                                            Text("联系人：\([s.contactName, s.customerPhone].filter { !$0.isEmpty }.joined(separator: " "))")
+                                                .font(.system(size: 10)).foregroundColor(Theme.sub)
+                                        }
+                                        if !s.expressNo.isEmpty {
+                                            Text("快递单号：\(s.expressNo)").font(.system(size: 10)).foregroundColor(Theme.green)
                                         }
                                         if !s.chipModel.isEmpty {
                                             Text("芯片：\(s.chipModel)").font(.system(size: 10)).foregroundColor(Theme.sub)
@@ -334,22 +373,37 @@ struct SaleView: View {
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("出货")
         }
+        .sheet(isPresented: $showScanner) {
+            BarcodeScannerView(
+                onScan: { code in
+                    expressNo = code
+                    showScanner = false
+                    toast = "✓ 已识别快递单号：\(code)"
+                },
+                onCancel: { showScanner = false }
+            )
+            .ignoresSafeArea()
+        }
     }
 
     private func save() {
         var s = Sale(
             date: date,
             customerName: customerName.trimmingCharacters(in: .whitespacesAndNewlines),
+            contactName: contactName.trimmingCharacters(in: .whitespacesAndNewlines),
             customerPhone: customerPhone.trimmingCharacters(in: .whitespacesAndNewlines),
             chipModel: chipModel.trimmingCharacters(in: .whitespacesAndNewlines),
             diskModel: diskModel.trimmingCharacters(in: .whitespacesAndNewlines),
+            project: project.trimmingCharacters(in: .whitespacesAndNewlines),
+            expressNo: expressNo.trimmingCharacters(in: .whitespacesAndNewlines),
             price: Double(price) ?? 0,
             warrantyMonths: Int(warrantyMonths) ?? 12,
             warrantyEnd: customWarrantyEnd.trimmingCharacters(in: .whitespacesAndNewlines),
             note: note.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         store.addSale(s)
-        customerName = ""; customerPhone = ""; chipModel = ""; diskModel = ""
+        customerName = ""; contactName = ""; customerPhone = ""; chipModel = ""
+        diskModel = ""; project = ""; expressNo = ""
         price = ""; customWarrantyEnd = ""; note = ""
         toast = "✓ 出货已保存"
         printLabel(s)

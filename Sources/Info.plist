@@ -26,6 +26,8 @@
 	<string>需要蓝牙权限以连接精臣 B3S 标签打印机</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>需要蓝牙权限以连接精臣 B3S 标签打印机</string>
+	<key>NSCameraUsageDescription</key>
+	<string>需要相机权限以扫描快递单条码自动识别快递单号</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>
