@@ -300,7 +300,7 @@ struct BMSStatusPage: View {
                 // 英雄卡
                 heroCard(st: st)
 
-                // GPS 车速 + 定位状态（速度来自手机定位，定位状态来自板子 tag 0x36）
+                // GPS 车速 + 移动状态（速度来自手机定位，定位状态来自板子 tag 0x36）
                 gpsCard(st: st)
 
                 // SOC 环 + 容量
@@ -409,14 +409,24 @@ struct BMSStatusPage: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(gps.authorized ? String(format: "%.0f", gps.speedKmh) : "--")
-                    .font(.system(size: 34, weight: .heavy)).foregroundColor(Theme.cyan)
+                    .font(.system(size: 34, weight: .heavy)).foregroundColor(gps.isMoving ? Theme.green : Theme.cyan)
                 Text("km/h").font(.system(size: 13)).foregroundColor(Theme.sub)
                 Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("SIM \(st.simState > 0 ? "正常" : "无/未插")").font(.system(size: 10)).foregroundColor(Theme.dim)
-                    Text("信号 \(st.gsmSignal) · EPO \(st.epoState)").font(.system(size: 10)).foregroundColor(Theme.dim)
+                VStack(alignment: .trailing, spacing: 4) {
+                    // 移动中 / 静止提示（与小程序一致，依据手机 GPS 速度判定）
+                    if gps.authorized {
+                        HStack(spacing: 4) {
+                            Circle().fill(gps.isMoving ? Theme.green : Theme.dim).frame(width: 6, height: 6)
+                            Text(gps.isMoving ? "电池移动中" : "静止")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(gps.isMoving ? Theme.green : Theme.sub)
+                        }
+                    }
+                    Text("SIM \(st.simState > 0 ? "正常" : "无/未插") · 信号 \(st.gsmSignal)").font(.system(size: 9)).foregroundColor(Theme.dim)
                 }
             }
+            Text("车速/移动状态由手机 GPS 测算，手机随车携带即为车速；板子 tag 0x36 仅提供定位状态/星数")
+                .font(.system(size: 9)).foregroundColor(Theme.dim)
             if !gps.authorized {
                 Text("点此开启定位权限以显示车速").font(.system(size: 10)).foregroundColor(Theme.amber)
                     .onTapGesture { gps.start() }
@@ -926,6 +936,7 @@ struct TowerMainView: View {
 
 struct TowerStatusPage: View {
     @EnvironmentObject var tower: TowerBLEManager
+    @EnvironmentObject var gps: GPSSpeedManager
     @State private var showCapacityEdit = false
     @State private var capacityText = ""
     var body: some View {
@@ -989,6 +1000,43 @@ struct TowerStatusPage: View {
                         }
                     }
                 }.padding(14).glassCard()
+
+                // GPS 车速 + 移动状态（速度来自手机定位；铁塔 8902/8909 帧不含 GPS 字段）
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Image(systemName: "location.fill").foregroundColor(Theme.green).font(.system(size: 13))
+                        Text("GPS 车速 · 移动状态").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.txt)
+                        Spacer()
+                        if gps.authorized {
+                            HStack(spacing: 4) {
+                                Circle().fill(gps.isMoving ? Theme.green : Theme.dim).frame(width: 6, height: 6)
+                                Text(gps.isMoving ? "电池移动中" : "静止")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(gps.isMoving ? Theme.green : Theme.sub)
+                            }
+                        }
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(gps.authorized ? String(format: "%.0f", gps.speedKmh) : "--")
+                            .font(.system(size: 30, weight: .heavy)).foregroundColor(gps.isMoving ? Theme.green : Theme.cyan)
+                        Text("km/h").font(.system(size: 12)).foregroundColor(Theme.sub)
+                        Spacer()
+                        if gps.horizontalAccuracy > 0 {
+                            Text("精度 ±\(String(format: "%.0f", gps.horizontalAccuracy))m")
+                                .font(.system(size: 9)).foregroundColor(Theme.dim)
+                        }
+                    }
+                    if !gps.authorized {
+                        Text("点此开启定位权限以显示车速与移动状态").font(.system(size: 10)).foregroundColor(Theme.amber)
+                            .onTapGesture { gps.start() }
+                    } else {
+                        Text("车速/移动状态由手机 GPS 测算，手机随车携带即为车速")
+                            .font(.system(size: 9)).foregroundColor(Theme.dim)
+                    }
+                }
+                .padding(14).glassCard(tint: Theme.green)
+                .onAppear { gps.start() }
+                .onDisappear { gps.stop() }
 
                 SectionTitle(title: "鉴权状态")
                 HStack {
