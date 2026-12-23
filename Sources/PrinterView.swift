@@ -27,9 +27,13 @@ struct PrinterView: View {
                                 Text(printer.state).font(.system(size: 11)).foregroundColor(Theme.sub)
                                 if !printer.serialNumber.isEmpty {
                                     Text("序列号：\(printer.serialNumber)")
-                                        .font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundColor(Theme.cyan)
+                                        .font(.system(size: 12, weight: .bold, design: .monospaced)).foregroundColor(Theme.cyan)
                                 }
-                                let info = [printer.modelInfo, printer.firmwareInfo, printer.batteryInfo, printer.btAddress.isEmpty ? "" : "MAC \(printer.btAddress)"]
+                                if !printer.firmwareInfo.isEmpty {
+                                    Text("软件版本：\(printer.firmwareInfo)")
+                                        .font(.system(size: 11, weight: .semibold)).foregroundColor(Theme.txt)
+                                }
+                                let info = [printer.modelInfo, printer.hardwareInfo, printer.batteryInfo, printer.btAddress.isEmpty ? "" : "MAC \(printer.btAddress)"]
                                     .filter { !$0.isEmpty }.joined(separator: " · ")
                                 if !info.isEmpty {
                                     Text(info).font(.system(size: 9)).foregroundColor(Theme.dim)
@@ -42,10 +46,16 @@ struct PrinterView: View {
                                         .font(.system(size: 11, weight: .semibold)).foregroundColor(Theme.red)
                                         .padding(.horizontal, 10).padding(.vertical, 6)
                                         .background(Theme.red.opacity(0.12)).cornerRadius(8)
-                                    if !printer.serialNumber.isEmpty {
-                                        Button("复制 SN") {
-                                            UIPasteboard.general.string = printer.serialNumber
-                                            snCopiedTip = "✓ 已复制序列号 \(printer.serialNumber)"
+                                    if !printer.serialNumber.isEmpty || !printer.firmwareInfo.isEmpty {
+                                        Button("复制设备信息") {
+                                            let txt = [
+                                                printer.serialNumber.isEmpty ? "" : "序列号：\(printer.serialNumber)",
+                                                printer.firmwareInfo.isEmpty ? "" : "软件版本：\(printer.firmwareInfo)",
+                                                printer.modelInfo, printer.hardwareInfo, printer.batteryInfo,
+                                                printer.btAddress.isEmpty ? "" : "MAC：\(printer.btAddress)"
+                                            ].filter { !$0.isEmpty }.joined(separator: "\n")
+                                            UIPasteboard.general.string = txt
+                                            snCopiedTip = "✓ 已复制打印机序列号与版本信息"
                                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { snCopiedTip = "" }
                                         }
                                         .font(.system(size: 10)).foregroundColor(Theme.cyan)
@@ -53,8 +63,8 @@ struct PrinterView: View {
                                 }
                             }
                         }
-                        if printer.state.contains("已连接") && printer.serialNumber.isEmpty {
-                            Button("重新读取序列号") { Task { await printer.readPrinterInfo() } }
+                        if printer.state.contains("已连接") && (printer.serialNumber.isEmpty || printer.firmwareInfo.isEmpty) {
+                            Button("重新读取序列号 / 软件版本") { Task { await printer.readPrinterInfo() } }
                                 .font(.system(size: 10)).foregroundColor(Theme.amber)
                         }
                         if !snCopiedTip.isEmpty {

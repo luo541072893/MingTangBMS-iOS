@@ -41,6 +41,7 @@ final class NiimbotPrinter: NSObject, ObservableObject {
     @Published private(set) var serialNumber: String = ""
     @Published private(set) var modelInfo: String = ""
     @Published private(set) var firmwareInfo: String = ""
+    @Published private(set) var hardwareInfo: String = ""
     @Published private(set) var batteryInfo: String = ""
     @Published private(set) var btAddress: String = ""
     @Published var density: UInt8 = 4          // 打印浓度 1~5（默认 4，更黑更清晰）
@@ -109,6 +110,7 @@ final class NiimbotPrinter: NSObject, ObservableObject {
         serialNumber = d.serialHint
         modelInfo = ""
         firmwareInfo = ""
+        hardwareInfo = ""
         batteryInfo = ""
         btAddress = ""
         log("🔗 连接 \(d.name)（\(d.serialHint.isEmpty ? "无SN线索" : "SN线索 \(d.serialHint)")）…")
@@ -129,6 +131,7 @@ final class NiimbotPrinter: NSObject, ObservableObject {
         serialNumber = ""
         modelInfo = ""
         firmwareInfo = ""
+        hardwareInfo = ""
         batteryInfo = ""
         btAddress = ""
         log("🔌 已断开")
@@ -177,9 +180,14 @@ final class NiimbotPrinter: NSObject, ObservableObject {
                     modelInfo = "型号ID \(data[0])\(Self.modelName(Int(data[0])).map { " (\($0))" } ?? "")"
                 }
             case 0x09:
-                if data.count >= 2 {
+                // 新版机型可能直接回 ASCII 版本号，老款为 u16 /100
+                let printable = data.filter { $0 >= 0x20 && $0 <= 0x7E }
+                if data.count >= 4, printable.count == data.count,
+                   let s = String(bytes: data, encoding: .utf8) {
+                    firmwareInfo = "v\(s.trimmingCharacters(in: .whitespacesAndNewlines))"
+                } else if data.count >= 2 {
                     let v = (Int(data[0]) << 8) | Int(data[1])
-                    firmwareInfo = String(format: "固件 v%.2f", Double(v) / 100.0)
+                    firmwareInfo = String(format: "v%.2f", Double(v) / 100.0)
                 }
             case 0x0A:
                 if let first = data.first {
@@ -192,7 +200,7 @@ final class NiimbotPrinter: NSObject, ObservableObject {
             case 0x0C:
                 if data.count >= 2 {
                     let v = (Int(data[0]) << 8) | Int(data[1])
-                    firmwareInfo += (firmwareInfo.isEmpty ? "" : " · ") + String(format: "硬件 v%.2f", Double(v) / 100.0)
+                    hardwareInfo = String(format: "硬件 v%.2f", Double(v) / 100.0)
                 }
             default: break
             }
@@ -503,6 +511,7 @@ extension NiimbotPrinter: CBCentralManagerDelegate {
             self.serialNumber = ""
             self.modelInfo = ""
             self.firmwareInfo = ""
+            self.hardwareInfo = ""
             self.batteryInfo = ""
             self.btAddress = ""
             self.log("🔌 连接断开")
@@ -564,7 +573,7 @@ extension NiimbotPrinter {
         guard !name.isEmpty else { return "" }
         let pattern = "(?i)(?:B3S|B1S|B21S|B21|B3|B1|D11|D110|D101|B16|B18|NIIMBOT)[-_ ]?([A-Za-z0-9]{4,})"
         if let re = try? NSRegularExpression(pattern: pattern),
-           let m = re.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
+           let m = re.firstMatch(in: name, range: NSRange(location: 0, length: name.utf16.count)),
            m.numberOfRanges > 1,
            let r = Range(m.range(at: 1), in: name) {
             return String(name[r])
