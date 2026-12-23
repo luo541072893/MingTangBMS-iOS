@@ -12,12 +12,13 @@ struct LabelBitmap {
 /// 清晰度关键：2× 超采样绘制 + 粗体描边 + 降采样均值二值化，避免细笔画断裂发虚
 enum LabelRenderer {
 
-    /// 标签尺寸预设（mm）
+    /// 标签尺寸预设（mm）—— 首项 40×30 为用户主力规格，设为默认
     static let sizePresets: [(name: String, wMm: Int, hMm: Int)] = [
-        ("60 × 40 mm（推荐·模版）", 60, 40),
-        ("70 × 45 mm", 70, 45),
-        ("50 × 35 mm", 50, 35),
+        ("40 × 30 mm（常用·默认）", 40, 30),
         ("50 × 30 mm", 50, 30),
+        ("50 × 35 mm", 50, 35),
+        ("60 × 40 mm", 60, 40),
+        ("70 × 45 mm", 70, 45),
     ]
 
     private static let ss = 2 // 超采样倍数
@@ -29,15 +30,17 @@ enum LabelRenderer {
         let W = wMm * 8, H = hMm * 8
         let ctx = beginContext(w: W * ss, h: H * ss)
         let pad = Int(CGFloat(W) * 0.045)
+        let compact = H <= 260 // 40×30 等小规格：线条更细、小字放大，避免糊成一团
 
         // 圆角外框
-        drawRoundRect(ctx, x: 5, y: 5, w: W - 10, h: H - 10, r: 14, line: 3)
+        drawRoundRect(ctx, x: 5, y: 5, w: W - 10, h: H - 10, r: compact ? 10 : 14, line: compact ? 2 : 3)
 
         // 顶部大标题 + 粗虚线
         let titleSize = CGFloat(H) * 0.105
         drawFittedText(ctx, cfg.shopTitle, x: pad, y: Int(CGFloat(H) * 0.04),
                        size: titleSize, bold: true, maxWidth: W - pad * 2, align: .center)
-        drawDashedLine(ctx, x1: 6, x2: W - 6, y: Int(CGFloat(H) * 0.185), width: 3.5, dash: 16, gap: 10)
+        drawDashedLine(ctx, x1: 6, x2: W - 6, y: Int(CGFloat(H) * 0.185),
+                       width: compact ? 2.5 : 3.5, dash: compact ? 12 : 16, gap: compact ? 7 : 10)
 
         // 右侧齿轮 Logo 区域
         let logoCX = CGFloat(W) * 0.855
@@ -45,9 +48,11 @@ enum LabelRenderer {
         let logoR = CGFloat(H) * 0.115
         drawGear(ctx, cx: logoCX, cy: logoCY, r: logoR, teeth: 6)
         drawFittedText(ctx, cfg.shopMark, x: Int(logoCX - logoR * 1.5), y: Int(logoCY + logoR * 1.25),
-                       size: CGFloat(H) * 0.045, bold: true, maxWidth: Int(logoR * 3), align: .center)
-        drawFittedText(ctx, cfg.shopSub, x: Int(logoCX - logoR * 1.5), y: Int(logoCY + logoR * 1.25 + CGFloat(H) * 0.052),
-                       size: CGFloat(H) * 0.026, bold: false, maxWidth: Int(logoR * 3), align: .center)
+                       size: CGFloat(H) * (compact ? 0.055 : 0.045), bold: true, maxWidth: Int(logoR * 3), align: .center)
+        if !compact {
+            drawFittedText(ctx, cfg.shopSub, x: Int(logoCX - logoR * 1.5), y: Int(logoCY + logoR * 1.25 + CGFloat(H) * 0.052),
+                           size: CGFloat(H) * 0.026, bold: false, maxWidth: Int(logoR * 3), align: .center)
+        }
 
         // 左侧正文行（占左侧 ~76%）
         let textMaxW = Int(CGFloat(W) * 0.72)

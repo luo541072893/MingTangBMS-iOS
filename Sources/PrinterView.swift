@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct PrinterView: View {
     @EnvironmentObject var printer: NiimbotPrinter
@@ -7,6 +8,8 @@ struct PrinterView: View {
     @State private var showLogs = false
     @State private var cfg = TemplateConfig.load()
     @State private var showTemplateEdit = false
+    @State private var copiedTip = ""
+    @State private var shareDiag = false
 
     var body: some View {
         NavigationView {
@@ -89,7 +92,7 @@ struct PrinterView: View {
                         Toggle(isOn: $printer.useB1Task) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("兼容老款协议 (B1/B21/D11)").font(.system(size: 11)).foregroundColor(Theme.txt)
-                                Text("B3S 请保持关闭；若打印老机型无响应可打开").font(.system(size: 9)).foregroundColor(Theme.dim)
+                                Text("默认 v4；仅当新协议打不出时打开，可连续打印多张").font(.system(size: 9)).foregroundColor(Theme.dim)
                             }
                         }.toggleStyle(.switch).tint(Theme.cyan)
                     }
@@ -123,13 +126,20 @@ struct PrinterView: View {
 
                     // 诊断
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
+                        HStack(spacing: 10) {
                             Text("蓝牙协议诊断").font(.system(size: 13, weight: .bold)).foregroundColor(Theme.txt)
                             Spacer()
-                            Button(showLogs ? "收起" : "展开") { showLogs.toggle() }
+                            Button("复制") { copyDiag() }
+                                .font(.system(size: 11, weight: .semibold)).foregroundColor(Theme.cyan)
+                            Button("分享") { shareDiag = true }
                                 .font(.system(size: 11)).foregroundColor(Theme.cyan)
+                            Button(showLogs ? "收起" : "展开") { showLogs.toggle() }
+                                .font(.system(size: 11)).foregroundColor(Theme.sub)
                             Button("清空") { printer.clearLogs() }
                                 .font(.system(size: 11)).foregroundColor(Theme.dim)
+                        }
+                        if !copiedTip.isEmpty {
+                            Text(copiedTip).font(.system(size: 10, weight: .semibold)).foregroundColor(Theme.green)
                         }
                         if showLogs {
                             ScrollView {
@@ -137,15 +147,15 @@ struct PrinterView: View {
                                     ForEach(Array(printer.logs.enumerated()), id: \.offset) { _, l in
                                         Text(l).font(.system(size: 9, design: .monospaced)).foregroundColor(Theme.sub)
                                             .frame(maxWidth: .infinity, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                            .onTapGesture { copyDiag(l) }
                                     }
                                 }
                             }
                             .frame(height: 220)
                             .padding(10).background(Color.black.opacity(0.4)).cornerRadius(9)
-                            Button("复制诊断日志") {
-                                UIPasteboard.general.string = printer.logs.joined(separator: "\n")
-                            }
-                            .font(.system(size: 11)).foregroundColor(Theme.cyan)
+                            Text("点「复制」拷贝全部诊断日志，点任意一行可单独复制；也可「分享」导出。")
+                                .font(.system(size: 9)).foregroundColor(Theme.dim)
                         }
                         if !printer.lastResult.isEmpty {
                             Text(printer.lastResult).font(.system(size: 11)).foregroundColor(Theme.green)
@@ -159,6 +169,19 @@ struct PrinterView: View {
             .navigationTitle("打印设置")
         }
         .sheet(isPresented: $showTemplateEdit) { TemplateEditView(cfg: $cfg) }
+        .sheet(isPresented: $shareDiag) { ShareSheet(items: [printer.logs.joined(separator: "\n")]) }
+    }
+
+    private func copyDiag(_ line: String? = nil) {
+        let content = line ?? printer.logs.joined(separator: "\n")
+        guard !content.isEmpty else {
+            copiedTip = "暂无诊断日志"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { copiedTip = "" }
+            return
+        }
+        UIPasteboard.general.string = content
+        copiedTip = line != nil ? "✓ 已复制该行" : "✓ 已复制全部诊断日志（\(printer.logs.count) 条）"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { copiedTip = "" }
     }
 
     private func printAddressLabel() {
@@ -199,6 +222,7 @@ struct TemplateEditView: View {
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("编辑标签模版")
             .navigationBarItems(trailing: Button("取消") { dismiss() }.foregroundColor(Theme.cyan))
+            .dismissKeyboardOnTap()
         }
     }
 
@@ -209,6 +233,7 @@ struct TemplateEditView: View {
                 .font(.system(size: 13)).foregroundColor(Theme.txt)
                 .padding(10).background(Color.black.opacity(0.3)).cornerRadius(9)
                 .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white.opacity(0.08), lineWidth: 1))
+                .keyboardDone()
         }
     }
 }

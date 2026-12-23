@@ -125,6 +125,7 @@ struct PurchaseView: View {
             }
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("进货")
+            .dismissKeyboardOnTap()
         }
     }
 
@@ -227,6 +228,7 @@ struct SaleView: View {
                                     .font(.system(size: 13)).foregroundColor(Theme.txt)
                                     .padding(10).background(Color.black.opacity(0.3)).cornerRadius(9)
                                     .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white.opacity(0.08), lineWidth: 1))
+                                    .keyboardDone()
                                 Button {
                                     showScanner = true
                                 } label: {
@@ -307,6 +309,7 @@ struct SaleView: View {
                             Image(systemName: "magnifyingglass").foregroundColor(Theme.dim).font(.system(size: 12))
                             TextField("搜姓名 / 电话 / 硬盘型号 / 单号", text: $search)
                                 .font(.system(size: 12)).foregroundColor(Theme.txt)
+                                .keyboardDone()
                         }
                         .padding(9).background(Color.black.opacity(0.28)).cornerRadius(9)
 
@@ -372,6 +375,7 @@ struct SaleView: View {
             }
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("出货")
+            .dismissKeyboardOnTap()
         }
         .sheet(isPresented: $showScanner) {
             BarcodeScannerView(
@@ -436,5 +440,6 @@ func field(_ title: String, text: Binding<String>, placeholder: String, keyboard
             .font(.system(size: 13)).foregroundColor(Theme.txt)
             .padding(10).background(Color.black.opacity(0.3)).cornerRadius(9)
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white.opacity(0.08), lineWidth: 1))
+            .keyboardDone()
     }
 }

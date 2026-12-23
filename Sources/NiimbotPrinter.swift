@@ -31,6 +31,10 @@ final class NiimbotPrinter: NSObject, ObservableObject {
     private var notifyBuf: [UInt8] = []
     private var waiters: [Waiter] = []
     private var scanStarted = false
+    /// 0xC1 连接包整个 BLE 会话只发一次；重复发会让老款机状态错乱、第二次打印无响应
+    private var didConnectPacket = false
+    /// b1 老款连接后握手只做一次
+    private var didB1Handshake = false
 
     private struct Waiter {
         let id = UUID()
@@ -85,6 +89,9 @@ final class NiimbotPrinter: NSObject, ObservableObject {
         if let p = peripheral { central.cancelPeripheralConnection(p) }
         peripheral = nil
         writeChar = nil
+        didConnectPacket = false
+        didB1Handshake = false
+        notifyBuf.removeAll()
         state = "未连接"
         connectedName = ""
         log("🔌 已断开")
@@ -92,19 +99,47 @@ final class NiimbotPrinter: NSObject, ObservableObject {
 
     // MARK: - 打印入口
 
+    /// 连接握手：0xC1 连接包整个 BLE 会话只发一次（重复发会让老款机第二次打印无响应）
+    /// b1 老款另需连接后握手，否则打印机会收下所有命令却不出纸
+    private func ensureConnected() async throws {
+        if !didConnectPacket {
+            let conn = try await sendRaw([0x03, 0x55, 0x55, 0xC1, 0x01, 0x01, 0xC1, 0xAA, 0xAA],
+                                         expect: 0xC2, timeout: 3)
+            log("🤝 连接握手 C2: \(conn.hex)")
+            didConnectPacket = true
+        }
+        if useB1Task && !didB1Handshake {
+            _ = try? await send(0xA5, [1], expect: 0xB5, timeout: 2) // PrinterStatusData
+            for sub: UInt8 in [0x08, 0x0B, 0x0D, 0x0A, 0x07, 0x03, 0x0C, 0x09] {
+                _ = try? await send(0x40, [sub], expect: sub &+ 0x40, timeout: 1.5) // PrinterInfo
+            }
+            _ = try? await send(0xDC, [0x04], expect: 0xD9, timeout: 2) // Heartbeat
+            didB1Handshake = true
+            log("🔑 b1 老款握手完成")
+        }
+    }
+
     func printLabel(_ bitmap: LabelBitmap, copies: Int = 1) async {
         guard peripheral != nil, writeChar != nil else {
             lastResult = "请先连接打印机"
             log("⚠️ 未连接打印机")
             return
         }
+        guard !isPrinting else {
+            lastResult = "正在打印中，请稍候"
+            log("⚠️ 上一次打印尚未结束，忽略重复点击")
+            return
+        }
         isPrinting = true
         defer { isPrinting = false }
         do {
-            log("🖨 开始打印 \(bitmap.width)×\(bitmap.height)px × \(copies) 份")
-            // 0xC1 连接握手（原始固定包）
-            let conn = try await sendRaw([0x03, 0x55, 0x55, 0xC1, 0x01, 0x01, 0xC1, 0xAA, 0xAA], expect: 0xC2, timeout: 3)
-            log("🤝 连接握手 C2: \(conn.hex)")
+            // 清理上次残留的帧与等待者，避免旧应答串台导致下一次打印卡死
+            notifyBuf.removeAll()
+            for w in waiters { w.timeoutTask?.cancel(); w.cont.resume(throwing: PrinterError.timeout) }
+            waiters.removeAll()
+
+            log("🖨 开始打印 \(bitmap.width)×\(bitmap.height)px × \(copies) 份 [\(useB1Task ? "b1老款" : "v4")]")
+            try await ensureConnected()
 
             // 设置浓度 / 纸张类型
             _ = try await send(0x21, [density], expect: 0x31)   // SetDensity
@@ -130,11 +165,12 @@ final class NiimbotPrinter: NSObject, ObservableObject {
                     _ = try await send(0x13, [UInt8(H >> 8), UInt8(H & 0xFF), UInt8(W >> 8), UInt8(W & 0xFF), 0, 1, 0,0,0,0,0,0,0], expect: 0x14)
                 }
                 try await sendRows(bitmap)
-                _ = try await send(0xE3, [1], expect: 0xE4, timeout: 6) // PageEnd
-                // 轮询打印进度直到 page >= 1
+                // 老款 E3->E4 应答实测可达 2.0~2.7s，放宽到 8s 防误判超时
+                _ = try await send(0xE3, [1], expect: 0xE4, timeout: 8)
+                // 轮询打印进度直到 page >= 1（总约 25s）
                 var done = false
                 for _ in 0..<50 {
-                    let st = try await send(0xA3, [1], expect: 0xB3, timeout: 1.0)
+                    let st = try await send(0xA3, [1], expect: 0xB3, timeout: 2.0)
                     if st.count >= 3 {
                         let page = (Int(st[1]) << 8) | Int(st[2])
                         if page >= 1 { done = true; break }
@@ -143,19 +179,24 @@ final class NiimbotPrinter: NSObject, ObservableObject {
                 }
                 log(done ? "✅ 一页打印完成" : "⚠️ 未收到打印完成确认，继续")
             }
-            _ = try await send(0xF3, [1], expect: 0xF4, timeout: 3) // PrintEnd
+            _ = try await send(0xF3, [1], expect: 0xF4, timeout: 5) // PrintEnd
+            // b1 结束后查询一次状态，让打印机回到空闲态，避免第二张无响应
+            if useB1Task {
+                _ = try? await send(0xA3, [1], expect: 0xB3, timeout: 1.5)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
             lastResult = "打印完成 ✓"
             log("🎉 打印任务完成")
         } catch {
             lastResult = "打印失败：\(error.localizedDescription)"
             log("❌ \(lastResult)")
+            log("💡 若反复失败，请重启打印机并重新连接")
         }
     }
 
     /// 行数据压缩发送：连续空行用 0x84 游程，非空行用 0x85 位图
     private func sendRows(_ bmp: LabelBitmap) async throws {
         var row = 0
-        let stride = (bmp.width + 7) / 8
         while row < bmp.height {
             let line = bmp.rows[row]
             let isEmpty = line.allSatisfy { $0 == 0 }
@@ -174,8 +215,12 @@ final class NiimbotPrinter: NSObject, ObservableObject {
                 _ = try await send(0x85, payload, expect: nil)
             }
             row += run
-            // 每发若干行让出一点时间，避免 BLE 缓冲拥塞
-            if row % 24 == 0 { try? await Task.sleep(nanoseconds: 8_000_000) }
+            // b1 老款是 WRITE_NO_RESPONSE，每行之间需 ~10ms 节流，否则静默丢行→后续卡死
+            if useB1Task {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            } else if row % 24 == 0 {
+                try? await Task.sleep(nanoseconds: 8_000_000)
+            }
         }
     }
 
@@ -217,16 +262,19 @@ final class NiimbotPrinter: NSObject, ObservableObject {
                 if let idx = self.waiters.firstIndex(where: { $0.id == wid }) {
                     self.waiters[idx].timeoutTask = task
                 }
-                self.writeChunks(bytes, to: char, peripheral: p)
+                Task { @MainActor [weak self] in
+                    await self?.writeChunks(bytes, to: char, peripheral: p)
+                }
             }
         } else {
-            writeChunks(bytes, to: char, peripheral: p)
+            await writeChunks(bytes, to: char, peripheral: p)
             return []
         }
     }
 
     /// 按 MTU 允许长度分片写（BLE 默认 20B，长行位图必须分片）
-    private func writeChunks(_ bytes: [UInt8], to char: CBCharacteristic, peripheral: CBPeripheral) {
+    /// b1 老款每片之间节流 ~10ms，避免连续突发写入被静默丢弃
+    private func writeChunks(_ bytes: [UInt8], to char: CBCharacteristic, peripheral: CBPeripheral) async {
         let maxLen = max(20, peripheral.maximumWriteValueLength(for: .withoutResponse))
         var i = 0
         while i < bytes.count {
@@ -234,6 +282,7 @@ final class NiimbotPrinter: NSObject, ObservableObject {
             let chunk = Data(bytes[i..<end])
             peripheral.writeValue(chunk, for: char, type: char.properties.contains(.write) ? .withResponse : .withoutResponse)
             i = end
+            if useB1Task && i < bytes.count { try? await Task.sleep(nanoseconds: 10_000_000) }
         }
     }
 
@@ -241,9 +290,17 @@ final class NiimbotPrinter: NSObject, ObservableObject {
     private func ingest(_ data: Data) {
         notifyBuf.append(contentsOf: [UInt8](data))
         while true {
-            guard let s = notifyBuf.firstIndex(of: 0x55), s + 1 < notifyBuf.count, notifyBuf[s + 1] == 0x55 else {
+            guard let s = notifyBuf.firstIndex(of: 0x55) else {
                 if notifyBuf.count > 512 { notifyBuf = [] }
                 return
+            }
+            if s + 1 >= notifyBuf.count {
+                if s > 0 { notifyBuf.removeFirst(s) }
+                return
+            }
+            if notifyBuf[s + 1] != 0x55 {
+                notifyBuf.removeFirst(s + 1) // 单个 0x55 不是帧头，跳过继续找
+                continue
             }
             if s > 0 { notifyBuf.removeFirst(s) }
             guard notifyBuf.count >= 6 else { return }
@@ -302,6 +359,9 @@ extension NiimbotPrinter: CBCentralManagerDelegate {
         Task { @MainActor in
             self.state = "未连接"
             self.writeChar = nil
+            self.didConnectPacket = false
+            self.didB1Handshake = false
+            self.notifyBuf.removeAll()
             self.log("🔌 连接断开")
         }
     }
