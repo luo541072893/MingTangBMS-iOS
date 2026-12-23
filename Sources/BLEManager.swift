@@ -41,6 +41,8 @@ final class BLEManager: NSObject, ObservableObject {
     @Published private(set) var isScanning = false
     @Published private(set) var discoveredDevices: [BMSDevice] = []
     @Published private(set) var connectedDevice: BMSDevice?
+    /// 当前连接的实时蓝牙信号强度 (dBm)，用于顶部连接条显示
+    @Published private(set) var rssi: Int = 0
     @Published private(set) var connectionState: ConnectionState = .disconnected
     @Published private(set) var receivedFrames: [String] = []
     @Published private(set) var lastError: String?
@@ -118,6 +120,7 @@ final class BLEManager: NSObject, ObservableObject {
     // MARK: - 连接
     func connect(to device: BMSDevice) {
         stopScanning()
+        rssi = device.rssi
         currentPeripheral = device.peripheral
         doConnect(device.peripheral)
     }
@@ -129,10 +132,11 @@ final class BLEManager: NSObject, ObservableObject {
         connectedDevice = BMSDevice(
             id: peripheral.identifier,
             name: peripheral.name ?? connectedDevice?.name ?? "BMS设备",
-            rssi: connectedDevice?.rssi ?? 0,
+            rssi: rssi,
             peripheral: peripheral
         )
         central.connect(peripheral, options: nil)
+        peripheral.readRSSI()
     }
 
     /// 手动重新触发数据读取（不重连，直接重写命令）
@@ -162,6 +166,7 @@ final class BLEManager: NSObject, ObservableObject {
         clearConnectionRefs()
         connectionState = .disconnected
         connectedDevice = nil
+        rssi = 0
         currentPeripheral = nil
         rawChunks = []
         receivedFrames = []
@@ -284,6 +289,7 @@ final class BLEManager: NSObject, ObservableObject {
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 6.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self = self else { return }
+                self.currentPeripheral?.readRSSI()
                 self.requestStateData()
                 // ★ E1(实时) 与 E2(参数) 交替读：E2 携带充放电 MOS 开关状态
                 try? await Task.sleep(nanoseconds: 350_000_000)
@@ -454,6 +460,7 @@ extension BLEManager: CBCentralManagerDelegate {
             self.appendLog("🔗 已连接, 发现服务…")
             self.connectionState = .discovering
             peripheral.delegate = self
+            peripheral.readRSSI()
             peripheral.discoverServices(nil)
         }
     }
@@ -547,6 +554,22 @@ extension BLEManager: CBPeripheralDelegate {
         Task { @MainActor in
             guard error == nil, let data = characteristic.value else { return }
             self.ingest(data: data)
+        }
+    }
+
+    /// 实时蓝牙信号强度回调（iOS 8+）
+    nonisolated func peripheral(_ peripheral: CBPeripheral,
+                                didReadRSSI RSSI: NSNumber,
+                                error: Error?) {
+        Task { @MainActor in
+            guard error == nil else { return }
+            let value = RSSI.intValue
+            self.rssi = value
+            if let dev = self.connectedDevice, dev.id == peripheral.identifier {
+                self.connectedDevice = BMSDevice(
+                    id: dev.id, name: dev.name, rssi: value, peripheral: peripheral
+                )
+            }
         }
     }
 

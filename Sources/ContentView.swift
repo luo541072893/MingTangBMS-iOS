@@ -100,13 +100,13 @@ struct ProtocolSelectView: View {
                         .font(.system(size: 22, weight: .heavy))
                         .overlay(Theme.gradBluePurple.mask(Text("选择保护板协议").font(.system(size: 22, weight: .heavy))))
                         .foregroundColor(.clear)
-                    Text("明唐 B321 · 铁塔天邦达 双协议支持")
+                    Text("明唐BMS · 铁塔天邦达 双协议支持")
                         .font(.system(size: 12)).foregroundColor(Theme.sub)
                 }
                 .padding(.top, 12)
 
                 protocolCard(
-                    icon: "battery.100.bolt", title: "明唐 B321",
+                    icon: "battery.100.bolt", title: "明唐BMS",
                     desc: "BLE · 命令触发式 · E1/E2 帧 · 20 串",
                     tags: ["服务 180F / 2A19", "写 stateread", "TLV 解析"],
                     tint: Theme.cyan,
@@ -134,7 +134,7 @@ struct ProtocolSelectView: View {
                 // 说明
                 VStack(alignment: .leading, spacing: 6) {
                     Text("使用提示").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.txt)
-                    Text("• 打开保护板电源，靠近 iPhone\n• 明唐板广播名如 B321B…，铁塔板含 GZPH/SZHL 等前缀\n• 连接后自动读取，约 3~6 秒刷新一次")
+                    Text("• 打开保护板电源，靠近 iPhone\n• 明唐板广播名含型号前缀，铁塔板含 GZPH/SZHL 等前缀\n• 连接后自动读取，约 3~6 秒刷新一次")
                         .font(.system(size: 11)).foregroundColor(Theme.sub)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -214,7 +214,7 @@ struct ProtocolSelectView: View {
     }
 }
 
-// MARK: - 明唐 B321 主视图（五页 Tab）
+// MARK: - 明唐BMS 主视图（五页 Tab）
 struct BMSMainView: View {
     @EnvironmentObject var ble: BLEManager
     @Binding var showDiagnostics: Bool
@@ -222,10 +222,9 @@ struct BMSMainView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 连接条
-            connBar(name: ble.connectedDevice?.name ?? "B321", proto: "明唐 B321",
-                    detail: String(format: "%.2fV", ble.latestState.packVoltage),
-                    soc: "\(Int(ble.latestState.soc))%", tint: Theme.cyan,
+            // 连接条：右侧显示实时蓝牙信号值（替代原来的电压/电量）
+            connBar(name: ble.connectedDevice?.name ?? "明唐BMS设备",
+                    rssi: ble.rssi, tint: Theme.cyan,
                     onDiag: { showDiagnostics = true })
 
             TabView(selection: $tab) {
@@ -243,43 +242,78 @@ struct BMSMainView: View {
     }
 
     private var bottomBar: some View {
-        HStack {
+        HStack(spacing: 0) {
             tabIcon("bolt.fill", "状态", 0, tab)
             tabIcon("square.grid.3x3.fill", "电芯", 1, tab)
             tabIcon("chart.bar.fill", "统计", 2, tab)
             tabIcon("switch.2", "控制", 3, tab)
             tabIcon("antenna.radiowaves.left.and.right", "设备", 4, tab)
         }
-        .padding(.horizontal, 8).padding(.vertical, 10)
+        .padding(.horizontal, 8).padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
         .background(Color.black.opacity(0.55))
         .overlay(Rectangle().frame(height: 1).foregroundColor(Theme.line), alignment: .top)
     }
 
     private func tabIcon(_ icon: String, _ label: String, _ idx: Int, _ current: Int) -> some View {
-        Button { tab = idx } label: {
-            VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 18))
-                Text(label).font(.system(size: 9))
-            }
-            .foregroundColor(idx == current ? Theme.cyan : Theme.dim)
-            .frame(maxWidth: .infinity)
-            .overlay(
-                RoundedRectangle(cornerRadius: 2).fill(Theme.gradCyanGreen)
+        let active = idx == current
+        return Button { tab = idx } label: {
+            ZStack(alignment: .top) {
+                VStack(spacing: 4) {
+                    Image(systemName: icon)
+                        .font(.system(size: 18))
+                        .frame(width: 26, height: 22)
+                    Text(label)
+                        .font(.system(size: 9))
+                        .frame(height: 12)
+                }
+                .frame(maxWidth: .infinity)
+                .foregroundColor(active ? Theme.cyan : Theme.dim)
+                // 选中指示条用 ZStack 顶部对齐，不参与布局、不会把图标挤歪
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Theme.gradCyanGreen)
                     .frame(width: 24, height: 3)
-                    .offset(y: -14).opacity(idx == current ? 1 : 0)
-            )
+                    .opacity(active ? 1 : 0)
+            }
+            .frame(maxWidth: .infinity, height: 42)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 }
 
-// MARK: - 通用连接条
-func connBar(name: String, proto: String, detail: String, soc: String, tint: Color, onDiag: @escaping () -> Void) -> some View {
+// MARK: - 蓝牙信号强度显示辅助
+/// 根据 dBm 返回信号颜色（iOS 15 兼容图标，不依赖 iOS 16 的 signal.cellular*）
+private func signalColor(_ rssi: Int) -> Color {
+    guard rssi < 0, rssi > -127 else { return Theme.dim }
+    if rssi >= -55 { return Theme.green }
+    if rssi >= -70 { return Theme.cyan }
+    if rssi >= -85 { return Theme.amber }
+    return Theme.red
+}
+
+/// 连接条右侧的蓝牙信号值视图
+private func rssiBadge(_ rssi: Int) -> some View {
+    HStack(spacing: 4) {
+        Image(systemName: "antenna.radiowaves.left.and.right")
+            .font(.system(size: 11, weight: .semibold))
+        Text(rssi < 0 && rssi > -127 ? "\(rssi) dBm" : "信号 --")
+            .font(.system(size: 10, weight: .semibold))
+    }
+    .foregroundColor(signalColor(rssi))
+}
+
+// MARK: - 通用连接条（右侧为实时蓝牙信号值）
+func connBar(name: String, rssi: Int, tint: Color, onDiag: @escaping () -> Void) -> some View {
     HStack(spacing: 8) {
         Circle().fill(Theme.green).frame(width: 7, height: 7)
             .shadow(color: Theme.green, radius: 4)
-        Text("已连接 · \(name)").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.txt)
-        Spacer()
-        Text("\(detail) ▪ \(soc)").font(.system(size: 10)).foregroundColor(Theme.sub)
+        Text("已连接 · \(name)")
+            .font(.system(size: 12, weight: .bold))
+            .foregroundColor(Theme.txt)
+            .lineLimit(1)
+        Spacer(minLength: 4)
+        rssiBadge(rssi)
         Button { onDiag() } label: {
             Image(systemName: "wrench.and.screwdriver").foregroundColor(tint)
         }
@@ -300,7 +334,7 @@ struct BMSStatusPage: View {
                 // 英雄卡
                 heroCard(st: st)
 
-                // GPS 车速 + 定位状态（速度来自手机定位，定位状态来自板子 tag 0x36）
+                // GPS 车速 + 移动状态（速度来自手机定位，定位状态来自板子 tag 0x36）
                 gpsCard(st: st)
 
                 // SOC 环 + 容量
@@ -409,14 +443,24 @@ struct BMSStatusPage: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(gps.authorized ? String(format: "%.0f", gps.speedKmh) : "--")
-                    .font(.system(size: 34, weight: .heavy)).foregroundColor(Theme.cyan)
+                    .font(.system(size: 34, weight: .heavy)).foregroundColor(gps.isMoving ? Theme.green : Theme.cyan)
                 Text("km/h").font(.system(size: 13)).foregroundColor(Theme.sub)
                 Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("SIM \(st.simState > 0 ? "正常" : "无/未插")").font(.system(size: 10)).foregroundColor(Theme.dim)
-                    Text("信号 \(st.gsmSignal) · EPO \(st.epoState)").font(.system(size: 10)).foregroundColor(Theme.dim)
+                VStack(alignment: .trailing, spacing: 4) {
+                    // 移动中 / 静止提示（与小程序一致，依据手机 GPS 速度判定）
+                    if gps.authorized {
+                        HStack(spacing: 4) {
+                            Circle().fill(gps.isMoving ? Theme.green : Theme.dim).frame(width: 6, height: 6)
+                            Text(gps.isMoving ? "电池移动中" : "静止")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(gps.isMoving ? Theme.green : Theme.sub)
+                        }
+                    }
+                    Text("SIM \(st.simState > 0 ? "正常" : "无/未插") · 信号 \(st.gsmSignal)").font(.system(size: 9)).foregroundColor(Theme.dim)
                 }
             }
+            Text("车速/移动状态由手机 GPS 测算，手机随车携带即为车速；板子 tag 0x36 仅提供定位状态/星数")
+                .font(.system(size: 9)).foregroundColor(Theme.dim)
             if !gps.authorized {
                 Text("点此开启定位权限以显示车速").font(.system(size: 10)).foregroundColor(Theme.amber)
                     .onTapGesture { gps.start() }
@@ -796,7 +840,7 @@ struct BMSDevicePage: View {
         ScrollView {
             VStack(spacing: 14) {
                 SectionTitle(title: "支持的保护板协议")
-                protoCard(icon: "battery.100.bolt", title: "明唐 B321",
+                protoCard(icon: "battery.100.bolt", title: "明唐BMS",
                           desc: "BLE · 命令触发式 · E1/E2 帧",
                           tags: ["服务 180F / 2A19", "写 stateread", "TLV 解析", "\(ble.latestState.cellCount) 串"],
                           tint: Theme.cyan, connected: ble.connectedDevice != nil)
@@ -891,9 +935,8 @@ struct TowerMainView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            connBar(name: tower.connected?.name ?? "铁塔", proto: "铁塔天邦达",
-                    detail: String(format: "%.2fV", tower.data.packVoltage),
-                    soc: "\(Int(tower.data.soc))%", tint: Theme.purple,
+            connBar(name: tower.connected?.name ?? "铁塔",
+                    rssi: tower.rssi, tint: Theme.purple,
                     onDiag: { showDiagnostics = true })
             TabView(selection: $tab) {
                 TowerStatusPage().tag(0)
@@ -902,30 +945,41 @@ struct TowerMainView: View {
                 TowerDevicePage(showDiagnostics: $showDiagnostics).tag(4)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            HStack {
+            HStack(spacing: 0) {
                 towerTab("bolt.fill", "状态", 0)
                 towerTab("square.grid.3x3.fill", "电芯", 1)
                 towerTab("chart.bar.fill", "统计", 2)
                 towerTab("antenna.radiowaves.left.and.right", "设备", 4)
             }
-            .padding(.horizontal, 8).padding(.vertical, 10)
+            .padding(.horizontal, 8).padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
             .background(Color.black.opacity(0.55))
+            .overlay(Rectangle().frame(height: 1).foregroundColor(Theme.line), alignment: .top)
         }
     }
 
     private func towerTab(_ icon: String, _ label: String, _ idx: Int) -> some View {
-        Button { tab = idx } label: {
+        let active = idx == tab
+        return Button { tab = idx } label: {
             VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 18))
-                Text(label).font(.system(size: 9))
+                Image(systemName: icon)
+                    .font(.system(size: 18))
+                    .frame(width: 26, height: 22)
+                Text(label)
+                    .font(.system(size: 9))
+                    .frame(height: 12)
             }
-            .foregroundColor(idx == tab ? Theme.purple : Theme.dim).frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, height: 42)
+            .foregroundColor(active ? Theme.purple : Theme.dim)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 }
 
 struct TowerStatusPage: View {
     @EnvironmentObject var tower: TowerBLEManager
+    @EnvironmentObject var gps: GPSSpeedManager
     @State private var showCapacityEdit = false
     @State private var capacityText = ""
     var body: some View {
@@ -989,6 +1043,43 @@ struct TowerStatusPage: View {
                         }
                     }
                 }.padding(14).glassCard()
+
+                // GPS 车速 + 移动状态（速度来自手机定位；铁塔 8902/8909 帧不含 GPS 字段）
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Image(systemName: "location.fill").foregroundColor(Theme.green).font(.system(size: 13))
+                        Text("GPS 车速 · 移动状态").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.txt)
+                        Spacer()
+                        if gps.authorized {
+                            HStack(spacing: 4) {
+                                Circle().fill(gps.isMoving ? Theme.green : Theme.dim).frame(width: 6, height: 6)
+                                Text(gps.isMoving ? "电池移动中" : "静止")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(gps.isMoving ? Theme.green : Theme.sub)
+                            }
+                        }
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(gps.authorized ? String(format: "%.0f", gps.speedKmh) : "--")
+                            .font(.system(size: 30, weight: .heavy)).foregroundColor(gps.isMoving ? Theme.green : Theme.cyan)
+                        Text("km/h").font(.system(size: 12)).foregroundColor(Theme.sub)
+                        Spacer()
+                        if gps.horizontalAccuracy > 0 {
+                            Text("精度 ±\(String(format: "%.0f", gps.horizontalAccuracy))m")
+                                .font(.system(size: 9)).foregroundColor(Theme.dim)
+                        }
+                    }
+                    if !gps.authorized {
+                        Text("点此开启定位权限以显示车速与移动状态").font(.system(size: 10)).foregroundColor(Theme.amber)
+                            .onTapGesture { gps.start() }
+                    } else {
+                        Text("车速/移动状态由手机 GPS 测算，手机随车携带即为车速")
+                            .font(.system(size: 9)).foregroundColor(Theme.dim)
+                    }
+                }
+                .padding(14).glassCard(tint: Theme.green)
+                .onAppear { gps.start() }
+                .onDisappear { gps.stop() }
 
                 SectionTitle(title: "鉴权状态")
                 HStack {
@@ -1136,7 +1227,7 @@ struct DiagnosticView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         // 明唐诊断
-                        diagSection("明唐 B321") {
+                        diagSection("明唐BMS") {
                             diagRow("状态", ble.connectionState.rawValue)
                             diagRow("通知", ble.notifySubscribed ? "✅ 已开启" : "❌ 未开启")
                             diagRow("设备", ble.connectedDevice?.name ?? "(未连接)")
@@ -1201,7 +1292,7 @@ struct DiagnosticView: View {
     }
     private var diagText: String {
         var out = [String]()
-        out.append("=== 明唐 B321 ===")
+        out.append("=== 明唐BMS ===")
         out.append("状态:\(ble.connectionState.rawValue) 通知:\(ble.notifySubscribed) 设备:\(ble.connectedDevice?.name ?? "无")")
         out.append("分片:\(ble.rawChunks.count) 帧:\(ble.receivedFrames.count) 命令:\(ble.lastCommand)")
         out.append(contentsOf: ble.diagnosticLog)

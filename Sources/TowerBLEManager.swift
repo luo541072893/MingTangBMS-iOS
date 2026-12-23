@@ -23,6 +23,8 @@ final class TowerBLEManager: NSObject, ObservableObject {
     @Published private(set) var isScanning = false
     @Published private(set) var discovered: [TowerDevice] = []
     @Published private(set) var connected: TowerDevice?
+    /// 当前连接的实时蓝牙信号强度 (dBm)，用于顶部连接条显示
+    @Published private(set) var rssi: Int = 0
     @Published private(set) var connState: TowerConnState = .disconnected
     @Published private(set) var data = TowerData()
     @Published private(set) var log: [String] = []
@@ -111,6 +113,7 @@ final class TowerBLEManager: NSObject, ObservableObject {
         userDisconnect = false
         peripheral = device.peripheral
         connected = device
+        rssi = device.rssi
         connState = .connecting
         appendLog("连接 \(device.name) …")
         central.connect(device.peripheral, options: nil)
@@ -131,6 +134,7 @@ final class TowerBLEManager: NSObject, ObservableObject {
         authenticated = false
         connState = .disconnected
         connected = nil
+        rssi = 0
         peripheral = nil
         data = TowerData()
         pollCount = 0
@@ -174,6 +178,8 @@ final class TowerBLEManager: NSObject, ObservableObject {
                 self.pollIndex += 1
                 self.peripheral?.readValue(for: ch)
                 self.pollCount += 1
+                // 每 10 次轮询（5 秒）读一次实时蓝牙信号强度
+                if self.pollCount % 10 == 1 { self.peripheral?.readRSSI() }
             }
         }
     }
@@ -198,11 +204,28 @@ final class TowerBLEManager: NSObject, ObservableObject {
         else if bytes.count >= 20, is8909Frame(bytes) {
             parse8909(bytes)
         }
-        // 3) 8902 状态帧：0x01 头，16B（电压/电流/SOC/温度/串数）
-        else if head == 0x01 && bytes.count >= 16 {
+        // 3) 8902 状态帧：不再依赖固定帧头 0x01（722/485 等板会发 0x00 头的状态帧，
+        //    带真实电流的帧恰好是 0x00 头时被旧代码整帧丢弃 → 显示无电流）。
+        //    改用帧结构特征识别，电压/电流/SOC/串数布局一致即采信。
+        else if is8902Frame(bytes) {
             parse8902(bytes)
         }
         recordFrame(head, bytes)
+    }
+
+    /// 8902 状态帧结构识别（16~17B）：
+    /// [1:2]总压 20~120V(2000~12000)、[3:4]电流补码、[5]SOC 0~100、
+    /// [9:11]温度、[13]串数。排除全 0 / 全 FF 待机帧，兼容帧头 0x00/0x01 及任意值。
+    private func is8902Frame(_ b: [UInt8]) -> Bool {
+        guard b.count >= 16 && b.count <= 17 else { return false }
+        let volt = be16(b, 1)
+        let soc = Int(b[5])
+        let cells = Int(b[13])
+        let allSame = b.allSatisfy { $0 == b[0] }
+        let voltOK = volt >= 2000 && volt <= 12000
+        let socOK = soc <= 100
+        let cellsOK = cells == 0 || (cells >= 4 && cells <= 40)
+        return voltOK && socOK && cellsOK && !allSame
     }
 
     /// 8909 帧识别：标准帧头 0x0B；或用帧内镜像一致性识别非标准帧头
@@ -354,6 +377,7 @@ extension TowerBLEManager: CBCentralManagerDelegate {
             self.appendLog("🔗 已连接, 发现服务 0x8900…")
             self.connState = .discovering
             peripheral.delegate = self
+            peripheral.readRSSI()
             peripheral.discoverServices([Self.serviceUUID])
         }
     }
@@ -427,6 +451,20 @@ extension TowerBLEManager: CBPeripheralDelegate {
                 return
             }
             self.ingest(bytes, from: characteristic)
+        }
+    }
+
+    /// 实时蓝牙信号强度回调（iOS 8+）
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+        Task { @MainActor in
+            guard error == nil else { return }
+            let value = RSSI.intValue
+            self.rssi = value
+            if let dev = self.connected, dev.id == peripheral.identifier {
+                self.connected = TowerDevice(
+                    id: dev.id, name: dev.name, rssi: value, peripheral: peripheral
+                )
+            }
         }
     }
 
