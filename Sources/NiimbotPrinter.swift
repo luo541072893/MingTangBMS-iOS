@@ -11,6 +11,21 @@ import CoreBluetooth
 /// - 打印流程: SetDensity -> SetLabelType -> PrintStart -> SetPageSize -> 行数据(84/85) -> PageEnd -> 轮询 PrintStatus -> PrintEnd
 /// B3S 为较新带屏机型，同属 B 系列；内置完整原始帧诊断，便于真机校准。
 
+/// 扫描到的蓝牙设备（含广播名/序列号线索/信号强度）
+struct DiscoveredDevice: Identifiable, Equatable {
+    let id: UUID
+    let peripheral: CBPeripheral
+    var name: String
+    var rssi: Int
+    var serialHint: String
+    var advHex: String
+    var isNiimbot: Bool
+
+    static func == (a: DiscoveredDevice, b: DiscoveredDevice) -> Bool {
+        a.peripheral.identifier == b.peripheral.identifier
+    }
+}
+
 @MainActor
 final class NiimbotPrinter: NSObject, ObservableObject {
     static let serviceUUID = CBUUID(string: "e7810a71-73ae-499d-8c15-faa9aef0c3f2")
@@ -18,10 +33,16 @@ final class NiimbotPrinter: NSObject, ObservableObject {
 
     @Published private(set) var state: String = "未连接"
     @Published private(set) var connectedName: String = ""
-    @Published private(set) var discovered: [CBPeripheral] = []
+    @Published private(set) var discovered: [DiscoveredDevice] = []
     @Published private(set) var logs: [String] = []
     @Published private(set) var isPrinting = false
     @Published private(set) var lastResult: String = ""
+    /// 打印机真实序列号（0x40 key=0x0B -> 0x4B），读不到时回退广播名中的 SN
+    @Published private(set) var serialNumber: String = ""
+    @Published private(set) var modelInfo: String = ""
+    @Published private(set) var firmwareInfo: String = ""
+    @Published private(set) var batteryInfo: String = ""
+    @Published private(set) var btAddress: String = ""
     @Published var density: UInt8 = 4          // 打印浓度 1~5（默认 4，更黑更清晰）
     @Published var useB1Task = false           // B3S 默认 v4；老款 B1/B21/D11 需打开
 
@@ -31,6 +52,7 @@ final class NiimbotPrinter: NSObject, ObservableObject {
     private var notifyBuf: [UInt8] = []
     private var waiters: [Waiter] = []
     private var scanStarted = false
+    private var infoTask: Task<Void, Never>?
     /// 0xC1 连接包整个 BLE 会话只发一次；重复发会让老款机状态错乱、第二次打印无响应
     private var didConnectPacket = false
     /// b1 老款连接后握手只做一次
@@ -66,7 +88,8 @@ final class NiimbotPrinter: NSObject, ObservableObject {
             return
         }
         discovered = []
-        central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        // 允许重复回调，以便收到扫描响应包补齐 LocalName（序列号常在其中）
+        central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
         scanStarted = true
         state = "扫描中…"
         log("🔍 开始扫描精臣打印机（B3S / B 系列）")
@@ -77,15 +100,24 @@ final class NiimbotPrinter: NSObject, ObservableObject {
         scanStarted = false
     }
 
-    func connect(_ p: CBPeripheral) {
+    func connect(_ d: DiscoveredDevice) {
+        let p = d.peripheral
         stopScan()
         peripheral = p
         state = "连接中…"
-        log("🔗 连接 \(p.name ?? "未知设备") …")
+        connectedName = d.name
+        serialNumber = d.serialHint
+        modelInfo = ""
+        firmwareInfo = ""
+        batteryInfo = ""
+        btAddress = ""
+        log("🔗 连接 \(d.name)（\(d.serialHint.isEmpty ? "无SN线索" : "SN线索 \(d.serialHint)")）…")
         central.connect(p, options: nil)
     }
 
     func disconnect() {
+        infoTask?.cancel()
+        infoTask = nil
         if let p = peripheral { central.cancelPeripheralConnection(p) }
         peripheral = nil
         writeChar = nil
@@ -94,7 +126,78 @@ final class NiimbotPrinter: NSObject, ObservableObject {
         notifyBuf.removeAll()
         state = "未连接"
         connectedName = ""
+        serialNumber = ""
+        modelInfo = ""
+        firmwareInfo = ""
+        batteryInfo = ""
+        btAddress = ""
         log("🔌 已断开")
+    }
+
+    // MARK: - 设备信息 / 序列号读取
+
+    /// 0x40 + key 查询打印机信息，key=0x0B 应答 0x4B 即序列号
+    private func startDeviceInfoRead() {
+        infoTask?.cancel()
+        infoTask = Task { @MainActor in
+            do {
+                try await ensureConnected()
+                await readPrinterInfo()
+            } catch {
+                log("⚠️ 设备信息查询失败: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func readPrinterInfo() async {
+        guard writeChar != nil else { return }
+        let keys: [(UInt8, String)] = [
+            (0x0B, "序列号"), (0x08, "型号ID"), (0x09, "固件版本"),
+            (0x0A, "电量"), (0x0D, "蓝牙地址"), (0x0C, "硬件版本")
+        ]
+        for (key, label) in keys {
+            let resp = 0x40 &+ key
+            guard let data = try? await send(0x40, [key], expect: resp, timeout: 2.0) else {
+                log("ℹ️ \(label) (0x\(String(format: "%02X", resp))) 无应答")
+                continue
+            }
+            log("📋 \(label) 0x\(String(format: "%02X", resp)): \(data.hex)")
+            switch key {
+            case 0x0B:
+                let sn = Self.decodeSerial(data)
+                if !sn.isEmpty {
+                    serialNumber = sn
+                    log("🏷 打印机序列号: \(sn)")
+                }
+            case 0x08:
+                if data.count >= 2 {
+                    let id = (Int(data[0]) << 8) | Int(data[1])
+                    modelInfo = "型号ID \(id)\(Self.modelName(id).map { " (\($0))" } ?? "")"
+                } else if data.count == 1 {
+                    modelInfo = "型号ID \(data[0])\(Self.modelName(Int(data[0])).map { " (\($0))" } ?? "")"
+                }
+            case 0x09:
+                if data.count >= 2 {
+                    let v = (Int(data[0]) << 8) | Int(data[1])
+                    firmwareInfo = String(format: "固件 v%.2f", Double(v) / 100.0)
+                }
+            case 0x0A:
+                if let first = data.first {
+                    batteryInfo = first <= 4 ? "电量 \(first)/4 格" : "电量 \(first)%"
+                }
+            case 0x0D:
+                if data.count >= 6 {
+                    btAddress = data.prefix(6).reversed().map { String(format: "%02X", $0) }.joined(separator: ":")
+                }
+            case 0x0C:
+                if data.count >= 2 {
+                    let v = (Int(data[0]) << 8) | Int(data[1])
+                    firmwareInfo += (firmwareInfo.isEmpty ? "" : " · ") + String(format: "硬件 v%.2f", Double(v) / 100.0)
+                }
+            default: break
+            }
+        }
+        log("✅ 设备信息读取结束")
     }
 
     // MARK: - 打印入口
@@ -110,9 +213,6 @@ final class NiimbotPrinter: NSObject, ObservableObject {
         }
         if useB1Task && !didB1Handshake {
             _ = try? await send(0xA5, [1], expect: 0xB5, timeout: 2) // PrinterStatusData
-            for sub: UInt8 in [0x08, 0x0B, 0x0D, 0x0A, 0x07, 0x03, 0x0C, 0x09] {
-                _ = try? await send(0x40, [sub], expect: sub &+ 0x40, timeout: 1.5) // PrinterInfo
-            }
             _ = try? await send(0xDC, [0x04], expect: 0xD9, timeout: 2) // Heartbeat
             didB1Handshake = true
             log("🔑 b1 老款握手完成")
@@ -133,6 +233,8 @@ final class NiimbotPrinter: NSObject, ObservableObject {
         isPrinting = true
         defer { isPrinting = false }
         do {
+            // 等待设备信息/序列号查询结束，避免与打印命令应答串台
+            await infoTask?.value
             // 清理上次残留的帧与等待者，避免旧应答串台导致下一次打印卡死
             notifyBuf.removeAll()
             for w in waiters { w.timeoutTask?.cancel(); w.cont.resume(throwing: PrinterError.timeout) }
@@ -333,18 +435,54 @@ extension NiimbotPrinter: CBCentralManagerDelegate {
     }
     nonisolated func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                                     advertisementData: [String : Any], rssi RSSI: NSNumber) {
+        let advName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        let name = (peripheral.name?.isEmpty == false ? peripheral.name : advName) ?? ""
+        let rssi = RSSI.intValue
+        let mfg = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
+        let mfgHex = mfg?.map { String(format: "%02X", $0) }.joined() ?? ""
+        let svcs = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID])?.map { $0.uuidString } ?? []
         Task { @MainActor in
-            guard let name = peripheral.name, !name.isEmpty else { return }
-            // 优先显示精臣常见前缀，其余也列出便于发现新型号
-            if !self.discovered.contains(where: { $0.identifier == peripheral.identifier }) {
-                self.discovered.append(peripheral)
+            guard self.scanStarted else { return }
+            let isNM = Self.isNiimbotName(name) || svcs.contains(Self.serviceUUID.uuidString) || Self.isNiimbotMfg(mfgHex)
+            let snHint = Self.serialFromName(name)
+            if let idx = self.discovered.firstIndex(where: { $0.peripheral.identifier == peripheral.identifier }) {
+                let old = self.discovered[idx]
+                self.discovered[idx].rssi = rssi
+                self.discovered[idx].isNiimbot = old.isNiimbot || isNM
+                // 扫描响应包稍后到达时补齐广播名与序列号
+                if !name.isEmpty && (old.name.isEmpty || old.name != name) {
+                    self.discovered[idx].name = name
+                    self.log("📡 补齐名称: \(name)\(snHint.isEmpty ? "" : " · SN \(snHint)")")
+                }
+                if !snHint.isEmpty && old.serialHint.isEmpty {
+                    self.discovered[idx].serialHint = snHint
+                    self.log("🏷 广播序列号: \(snHint)")
+                }
+                if !mfgHex.isEmpty && old.advHex.isEmpty { self.discovered[idx].advHex = mfgHex }
+            } else {
+                let display = name.isEmpty ? "未命名蓝牙设备 (\(Self.shortID(peripheral.identifier.uuidString)))" : name
+                let d = DiscoveredDevice(id: UUID(), peripheral: peripheral, name: display,
+                                         rssi: rssi, serialHint: snHint, advHex: mfgHex, isNiimbot: isNM)
+                self.discovered.append(d)
+                self.log("📡 发现 \(display) · RSSI \(rssi)\(snHint.isEmpty ? "" : " · SN \(snHint)")\(mfgHex.isEmpty ? "" : " · 厂商数据 \(mfgHex)")")
             }
+            // 精臣设备优先，信号强的靠前
+            self.discovered.sort { a, b in
+                if a.isNiimbot != b.isNiimbot { return a.isNiimbot }
+                return a.rssi > b.rssi
+            }
+            if self.discovered.count > 40 { self.discovered = Array(self.discovered.prefix(40)) }
         }
     }
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         Task { @MainActor in
             self.state = "发现服务…"
-            self.connectedName = peripheral.name ?? "精臣打印机"
+            if let d = self.discovered.first(where: { $0.peripheral.identifier == peripheral.identifier }) {
+                self.connectedName = d.name
+                self.serialNumber = d.serialHint
+            } else {
+                self.connectedName = peripheral.name ?? "精臣打印机"
+            }
             peripheral.delegate = self
             peripheral.discoverServices([Self.serviceUUID])
         }
@@ -362,6 +500,11 @@ extension NiimbotPrinter: CBCentralManagerDelegate {
             self.didConnectPacket = false
             self.didB1Handshake = false
             self.notifyBuf.removeAll()
+            self.serialNumber = ""
+            self.modelInfo = ""
+            self.firmwareInfo = ""
+            self.batteryInfo = ""
+            self.btAddress = ""
             self.log("🔌 连接断开")
         }
     }
@@ -385,6 +528,8 @@ extension NiimbotPrinter: CBPeripheralDelegate {
                 peripheral.setNotifyValue(true, for: c)
                 self.state = "已连接 ✓"
                 self.log("✅ 数据通道就绪: \(c.uuid.uuidString)")
+                // 主动读取序列号等设备信息（0x40 0x0B -> 0x4B）
+                self.startDeviceInfoRead()
             }
         }
     }
@@ -396,6 +541,61 @@ extension NiimbotPrinter: CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard let data = characteristic.value else { return }
         Task { @MainActor in self.ingest(data) }
+    }
+}
+
+// MARK: - 序列号 / 广播名解析工具
+
+extension NiimbotPrinter {
+    /// 0x4B 应答：≥8 字节且可打印按 ASCII 序列号，否则取前 4 字节 hex
+    static func decodeSerial(_ data: [UInt8]) -> String {
+        let trimmed = Array(data.prefix(while: { $0 != 0 }))
+        guard !trimmed.isEmpty else { return "" }
+        let printable = trimmed.filter { $0 >= 0x20 && $0 <= 0x7E }
+        if trimmed.count >= 8, printable.count == trimmed.count,
+           let s = String(bytes: trimmed, encoding: .utf8) {
+            return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed.prefix(4).map { String(format: "%02X", $0) }.joined()
+    }
+
+    /// 从广播名提取序列号线索，例如 B3S-20240912、B1-A1B2C3
+    static func serialFromName(_ name: String) -> String {
+        guard !name.isEmpty else { return "" }
+        let pattern = "(?i)(?:B3S|B1S|B21S|B21|B3|B1|D11|D110|D101|B16|B18|NIIMBOT)[-_ ]?([A-Za-z0-9]{4,})"
+        if let re = try? NSRegularExpression(pattern: pattern),
+           let m = re.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
+           m.numberOfRanges > 1,
+           let r = Range(m.range(at: 1), in: name) {
+            return String(name[r])
+        }
+        // 兜底：名字中的长数字串
+        let digits = name.filter { $0.isNumber }
+        return digits.count >= 6 ? digits : ""
+    }
+
+    static func isNiimbotName(_ name: String) -> Bool {
+        let u = name.uppercased()
+        return ["B3S", "B1-", "B1_", "B21", "D11", "D110", "D101", "B16", "B18", "NIIMBOT"].contains { u.contains($0) }
+    }
+
+    static func isNiimbotMfg(_ hex: String) -> Bool {
+        let u = hex.uppercased()
+        return ["423353", "424931", "4E4949", "423231"].contains { u.contains($0) }
+    }
+
+    static func modelName(_ id: Int) -> String? {
+        switch id {
+        case 256, 260, 262: return "B3S"
+        case 4096: return "B1"
+        case 272, 273, 274: return "B3S P"
+        case 512, 513, 514: return "D11"
+        default: return nil
+        }
+    }
+
+    static func shortID(_ uuid: String) -> String {
+        String(uuid.replacingOccurrences(of: "-", with: "").prefix(4).uppercased())
     }
 }
 
