@@ -40,6 +40,12 @@ final class NiimbotPrinter: NSObject, ObservableObject {
     @Published var density: UInt8 = 4          // 打印浓度 1~5（默认 4，更黑更清晰）
     @Published var useB1Task = false           // B3S 默认 v4；老款 B1/B21/D11 需打开
 
+    /// 设备身份只读诊断（用户主动点击「读取当前身份」时查询，不参与打印流程、绝不写入）
+    @Published private(set) var identitySN = ""
+    @Published private(set) var identityHW = ""
+    @Published private(set) var identitySW = ""
+    @Published private(set) var identityReading = false
+
     /// 安全策略：本 App 只发送与第一版一致的标准打印流程指令，
     /// 不发送任何设备信息查询/写参数指令，绝不触碰打印机序列号、硬件版本等出厂参数区。
     private var central: CBCentralManager!
@@ -124,6 +130,64 @@ final class NiimbotPrinter: NSObject, ObservableObject {
                                          expect: 0xC2, timeout: 3)
             log("🤝 连接握手 C2: \(conn.hex)")
             didConnectPacket = true
+        }
+    }
+
+    /// 只读查询打印机身份：0x40 PrinterInfo（0x0B 序列号 / 0x0C 硬件版本 / 0x09 软件版本）
+    /// 仅在用户主动点击时执行，与打印互斥，绝不发送任何写入/设置指令
+    func readIdentity() async {
+        guard peripheral != nil, writeChar != nil else {
+            log("⚠️ 请先连接打印机再读取身份")
+            return
+        }
+        guard !isPrinting else {
+            log("⚠️ 正在打印，稍后再读取身份")
+            return
+        }
+        identityReading = true
+        defer { identityReading = false }
+        do {
+            notifyBuf.removeAll()
+            for w in waiters { w.timeoutTask?.cancel(); w.cont.resume(throwing: PrinterError.timeout) }
+            waiters.removeAll()
+            try await ensureConnected()
+            log("🔎 只读查询设备身份（0x40 PrinterInfo）…")
+
+            if let d = try? await send(0x40, [0x0B], expect: 0x4B, timeout: 2.0) {
+                let sn = Self.decodeSerial(d)
+                identitySN = sn
+                log("🏷 序列号 0x4B: \(sn.isEmpty ? "（空/全零）" : sn) [原始 \(d.hex)]")
+            } else {
+                identitySN = ""
+                log("ℹ️ 序列号 0x4B 无应答")
+            }
+            if let d = try? await send(0x40, [0x0C], expect: 0x4C, timeout: 2.0) {
+                if d.count >= 2 {
+                    let v = (Int(d[0]) << 8) | Int(d[1])
+                    identityHW = String(format: "V%02d.%02d", v / 100, v % 100)
+                } else {
+                    identityHW = d.hex
+                }
+                log("🔧 硬件版本 0x4C: \(identityHW) [原始 \(d.hex)]")
+            } else {
+                identityHW = ""
+                log("ℹ️ 硬件版本 0x4C 无应答")
+            }
+            if let d = try? await send(0x40, [0x09], expect: 0x49, timeout: 2.0) {
+                let printable = d.filter { $0 >= 0x20 && $0 <= 0x7E }
+                if d.count >= 4, printable.count == d.count, let s = String(bytes: d, encoding: .utf8) {
+                    identitySW = "V" + s.trimmingCharacters(in: .whitespacesAndNewlines)
+                } else if d.count >= 2 {
+                    let v = (Int(d[0]) << 8) | Int(d[1])
+                    identitySW = String(format: "V%02d.%02d", v / 100, v % 100)
+                } else {
+                    identitySW = d.hex
+                }
+                log("💾 软件版本 0x49: \(identitySW) [原始 \(d.hex)]")
+            }
+            log("✅ 设备身份读取结束")
+        } catch {
+            log("⚠️ 读取身份失败: \(error.localizedDescription)")
         }
     }
 

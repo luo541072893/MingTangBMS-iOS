@@ -10,6 +10,8 @@ struct PrinterView: View {
     @State private var showTemplateEdit = false
     @State private var copiedTip = ""
     @State private var shareDiag = false
+    @AppStorage("printerOriginalSN") var originalSN = "B3S-B9100281"
+    @State private var showFixGuide = false
 
     var body: some View {
         NavigationView {
@@ -130,6 +132,60 @@ struct PrinterView: View {
                         }
                         Text("模版一（保修标签）与模版二（收货地址）的店名、感谢语、地址均可点「编辑模版」修改并保存。")
                             .font(.system(size: 9)).foregroundColor(Theme.dim)
+                    }
+                    .padding(14).glassCard()
+
+                    // 设备身份 / 序列号修复
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("设备身份 / 序列号修复").font(.system(size: 14, weight: .bold)).foregroundColor(Theme.txt)
+                            Spacer()
+                            Button("展开修复指引") { showFixGuide.toggle() }
+                                .font(.system(size: 11)).foregroundColor(Theme.cyan)
+                        }
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await printer.readIdentity() }
+                            } label: {
+                                HStack { Image(systemName: "magnifyingglass"); Text(printer.identityReading ? "读取中…" : "读取当前身份") }
+                                    .font(.system(size: 12, weight: .bold)).foregroundColor(.white)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 9)
+                                    .background(Theme.grad).cornerRadius(10)
+                            }
+                            .disabled(printer.identityReading)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("当前序列号：\(printer.identitySN.isEmpty ? "—" : printer.identitySN)")
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundColor(Theme.cyan)
+                            Text("硬件版本：\(printer.identityHW.isEmpty ? "—" : printer.identityHW)　软件版本：\(printer.identitySW.isEmpty ? "—" : printer.identitySW)")
+                                .font(.system(size: 10)).foregroundColor(Theme.sub)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("机身原序列号（写回时用）").font(.system(size: 10)).foregroundColor(Theme.sub)
+                            TextField("B3S-B9100281", text: $originalSN)
+                                .font(.system(size: 13, design: .monospaced)).foregroundColor(Theme.txt)
+                                .padding(9).background(Color.black.opacity(0.3)).cornerRadius(9)
+                                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white.opacity(0.08), lineWidth: 1))
+                                .keyboardDone()
+                        }
+                        Button("复制写回命令") {
+                            UIPasteboard.general.string = "test set id \(originalSN)"
+                            copiedTip = "✓ 已复制 test set id \(originalSN)"
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { copiedTip = "" }
+                        }
+                        .font(.system(size: 11, weight: .semibold)).foregroundColor(Theme.cyan)
+                        if showFixGuide {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("① 蓝牙通道无写序列号指令，本 App 只读、不写入出厂参数。")
+                                Text("② 写回需走精臣 USB 串口维修控制台：打印机关机 → 插 USB 数据线到电脑（充电模式）→ 运行电脑端「B3S序列号修复工具」→ 点「写回序列号」，工具会先发 #10001 读硬件版本与设备名，再发 test set id \(originalSN) 写回并复核。")
+                                Text("③ 写回后拔线开机，打印自检页确认 Serial Num 与 Hard-Version 是否恢复。若硬件版本仍 V00.00，需精臣售后用产线工装重写参数区（客服 400-860-8800）。")
+                            }
+                            .font(.system(size: 10)).foregroundColor(Theme.sub)
+                            .padding(10).background(Color.black.opacity(0.35)).cornerRadius(9)
+                        }
+                        if !copiedTip.isEmpty {
+                            Text(copiedTip).font(.system(size: 10, weight: .semibold)).foregroundColor(Theme.green)
+                        }
                     }
                     .padding(14).glassCard()
 
