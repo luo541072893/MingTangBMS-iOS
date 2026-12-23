@@ -162,10 +162,6 @@ struct PrinterView: View {
     }
 
     private func printAddressLabel() {
-        guard printer.state.contains("已连接") else {
-            printer.lastResult = "请先连接 B3S 打印机"
-            return
-        }
         let preset = LabelRenderer.sizePresets[labelSizeIdx]
         let bmp = LabelRenderer.renderAddress(cfg: cfg, wMm: preset.wMm, hMm: preset.hMm)
         Task { await printer.printLabel(bmp, copies: printCopies) }

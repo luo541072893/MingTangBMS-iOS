@@ -109,7 +109,7 @@ final class ScannerVC: UIViewController {
         let out = AVCaptureMetadataOutput()
         session.addOutput(out)
         out.setMetadataObjectsDelegate(coordinator, queue: DispatchQueue.main)
-        out.metadataObjectTypes = [.ean13, .ean8, .code128, .code39, .code93, .itf14, .codabar, .qr, .pdf417, .aztec, .dataMatrix]
+        out.metadataObjectTypes = [.ean13, .ean8, .code128, .code39, .code93, .itf14, .qr, .pdf417, .aztec, .dataMatrix]
         let p = AVCaptureVideoPreviewLayer(session: session)
         p.videoGravity = .resizeAspectFill
         p.frame = view.bounds
