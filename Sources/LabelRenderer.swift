@@ -98,11 +98,11 @@ enum LabelRenderer {
         drawFittedText(ctx, cfg.recvName, x: pad, y: Int(CGFloat(H) * 0.06),
                        size: nameSize, bold: true, maxWidth: W - pad * 2, align: .center)
 
-        let addrSize = CGFloat(H) * 0.105
+        let addrSize = CGFloat(H) * 0.088
         let lines = wrapText(cfg.recvAddress, size: addrSize, bold: true, maxWidth: W - pad * 2, maxLines: 5)
         let addrTop = CGFloat(H) * 0.36
         for (i, line) in lines.enumerated() {
-            drawFittedText(ctx, line, x: pad, y: Int(addrTop + CGFloat(i) * addrSize * 1.35),
+            drawFittedText(ctx, line, x: pad, y: Int(addrTop + CGFloat(i) * addrSize * 1.45),
                            size: addrSize, bold: true, maxWidth: W - pad * 2, align: .center)
         }
         return finishContext(ctx, width: W, height: H)
