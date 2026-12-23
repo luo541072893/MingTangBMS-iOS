@@ -275,7 +275,8 @@ struct BMSMainView: View {
                     .frame(width: 24, height: 3)
                     .opacity(active ? 1 : 0)
             }
-            .frame(maxWidth: .infinity, height: 42)
+            .frame(maxWidth: .infinity)
+            .frame(height: 42)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -969,7 +970,8 @@ struct TowerMainView: View {
                     .font(.system(size: 9))
                     .frame(height: 12)
             }
-            .frame(maxWidth: .infinity, height: 42)
+            .frame(maxWidth: .infinity)
+            .frame(height: 42)
             .foregroundColor(active ? Theme.purple : Theme.dim)
             .contentShape(Rectangle())
         }
