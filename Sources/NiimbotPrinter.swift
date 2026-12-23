@@ -40,8 +40,8 @@ final class NiimbotPrinter: NSObject, ObservableObject {
     @Published var density: UInt8 = 4          // 打印浓度 1~5（默认 4，更黑更清晰）
     @Published var useB1Task = false           // B3S 默认 v4；老款 B1/B21/D11 需打开
 
-    /// 安全策略：本 App 只发送标准打印流程指令，不发送任何 0x40 设备信息查询，
-    /// 也绝不写入/修改打印机序列号、硬件版本等出厂参数区内容。
+    /// 安全策略：本 App 只发送与第一版一致的标准打印流程指令，
+    /// 不发送任何设备信息查询/写参数指令，绝不触碰打印机序列号、硬件版本等出厂参数区。
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var writeChar: CBCharacteristic?
@@ -50,8 +50,6 @@ final class NiimbotPrinter: NSObject, ObservableObject {
     private var scanStarted = false
     /// 0xC1 连接包整个 BLE 会话只发一次；重复发会让老款机状态错乱、第二次打印无响应
     private var didConnectPacket = false
-    /// b1 老款连接后握手只做一次
-    private var didB1Handshake = false
 
     private struct Waiter {
         let id = UUID()
@@ -110,7 +108,6 @@ final class NiimbotPrinter: NSObject, ObservableObject {
         peripheral = nil
         writeChar = nil
         didConnectPacket = false
-        didB1Handshake = false
         notifyBuf.removeAll()
         state = "未连接"
         connectedName = ""
@@ -119,20 +116,14 @@ final class NiimbotPrinter: NSObject, ObservableObject {
 
     // MARK: - 打印入口
 
-    /// 连接握手：0xC1 连接包整个 BLE 会话只发一次（重复发会让老款机第二次打印无响应）
-    /// b1 老款另需连接后握手，否则打印机会收下所有命令却不出纸
+    /// 连接握手：0xC1 连接包整个 BLE 会话只发一次（与第一版完全一致）
+    /// 安全策略：不发送任何设备信息查询/心跳等非打印指令，绝不触碰出厂参数区
     private func ensureConnected() async throws {
         if !didConnectPacket {
             let conn = try await sendRaw([0x03, 0x55, 0x55, 0xC1, 0x01, 0x01, 0xC1, 0xAA, 0xAA],
                                          expect: 0xC2, timeout: 3)
             log("🤝 连接握手 C2: \(conn.hex)")
             didConnectPacket = true
-        }
-        if useB1Task && !didB1Handshake {
-            _ = try? await send(0xA5, [1], expect: 0xB5, timeout: 2) // PrinterStatusData
-            _ = try? await send(0xDC, [0x04], expect: 0xD9, timeout: 2) // Heartbeat
-            didB1Handshake = true
-            log("🔑 b1 老款握手完成")
         }
     }
 
@@ -412,7 +403,6 @@ extension NiimbotPrinter: CBCentralManagerDelegate {
             self.state = "未连接"
             self.writeChar = nil
             self.didConnectPacket = false
-            self.didB1Handshake = false
             self.notifyBuf.removeAll()
             self.log("🔌 连接断开")
         }
