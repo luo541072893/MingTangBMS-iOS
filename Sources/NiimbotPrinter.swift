@@ -37,23 +37,17 @@ final class NiimbotPrinter: NSObject, ObservableObject {
     @Published private(set) var logs: [String] = []
     @Published private(set) var isPrinting = false
     @Published private(set) var lastResult: String = ""
-    /// 打印机真实序列号（0x40 key=0x0B -> 0x4B），读不到时回退广播名中的 SN
-    @Published private(set) var serialNumber: String = ""
-    @Published private(set) var modelInfo: String = ""
-    @Published private(set) var firmwareInfo: String = ""
-    @Published private(set) var hardwareInfo: String = ""
-    @Published private(set) var batteryInfo: String = ""
-    @Published private(set) var btAddress: String = ""
     @Published var density: UInt8 = 4          // 打印浓度 1~5（默认 4，更黑更清晰）
     @Published var useB1Task = false           // B3S 默认 v4；老款 B1/B21/D11 需打开
 
+    /// 安全策略：本 App 只发送标准打印流程指令，不发送任何 0x40 设备信息查询，
+    /// 也绝不写入/修改打印机序列号、硬件版本等出厂参数区内容。
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var writeChar: CBCharacteristic?
     private var notifyBuf: [UInt8] = []
     private var waiters: [Waiter] = []
     private var scanStarted = false
-    private var infoTask: Task<Void, Never>?
     /// 0xC1 连接包整个 BLE 会话只发一次；重复发会让老款机状态错乱、第二次打印无响应
     private var didConnectPacket = false
     /// b1 老款连接后握手只做一次
@@ -107,19 +101,11 @@ final class NiimbotPrinter: NSObject, ObservableObject {
         peripheral = p
         state = "连接中…"
         connectedName = d.name
-        serialNumber = d.serialHint
-        modelInfo = ""
-        firmwareInfo = ""
-        hardwareInfo = ""
-        batteryInfo = ""
-        btAddress = ""
-        log("🔗 连接 \(d.name)（\(d.serialHint.isEmpty ? "无SN线索" : "SN线索 \(d.serialHint)")）…")
+        log("🔗 连接 \(d.name)…")
         central.connect(p, options: nil)
     }
 
     func disconnect() {
-        infoTask?.cancel()
-        infoTask = nil
         if let p = peripheral { central.cancelPeripheralConnection(p) }
         peripheral = nil
         writeChar = nil
@@ -128,84 +114,7 @@ final class NiimbotPrinter: NSObject, ObservableObject {
         notifyBuf.removeAll()
         state = "未连接"
         connectedName = ""
-        serialNumber = ""
-        modelInfo = ""
-        firmwareInfo = ""
-        hardwareInfo = ""
-        batteryInfo = ""
-        btAddress = ""
         log("🔌 已断开")
-    }
-
-    // MARK: - 设备信息 / 序列号读取
-
-    /// 0x40 + key 查询打印机信息，key=0x0B 应答 0x4B 即序列号
-    private func startDeviceInfoRead() {
-        infoTask?.cancel()
-        infoTask = Task { @MainActor in
-            do {
-                try await ensureConnected()
-                await readPrinterInfo()
-            } catch {
-                log("⚠️ 设备信息查询失败: \(error.localizedDescription)")
-            }
-        }
-    }
-
-    func readPrinterInfo() async {
-        guard writeChar != nil else { return }
-        let keys: [(UInt8, String)] = [
-            (0x0B, "序列号"), (0x08, "型号ID"), (0x09, "固件版本"),
-            (0x0A, "电量"), (0x0D, "蓝牙地址"), (0x0C, "硬件版本")
-        ]
-        for (key, label) in keys {
-            let resp = 0x40 &+ key
-            guard let data = try? await send(0x40, [key], expect: resp, timeout: 2.0) else {
-                log("ℹ️ \(label) (0x\(String(format: "%02X", resp))) 无应答")
-                continue
-            }
-            log("📋 \(label) 0x\(String(format: "%02X", resp)): \(data.hex)")
-            switch key {
-            case 0x0B:
-                let sn = Self.decodeSerial(data)
-                if !sn.isEmpty {
-                    serialNumber = sn
-                    log("🏷 打印机序列号: \(sn)")
-                }
-            case 0x08:
-                if data.count >= 2 {
-                    let id = (Int(data[0]) << 8) | Int(data[1])
-                    modelInfo = "型号ID \(id)\(Self.modelName(id).map { " (\($0))" } ?? "")"
-                } else if data.count == 1 {
-                    modelInfo = "型号ID \(data[0])\(Self.modelName(Int(data[0])).map { " (\($0))" } ?? "")"
-                }
-            case 0x09:
-                // 新版机型可能直接回 ASCII 版本号，老款为 u16 /100
-                let printable = data.filter { $0 >= 0x20 && $0 <= 0x7E }
-                if data.count >= 4, printable.count == data.count,
-                   let s = String(bytes: data, encoding: .utf8) {
-                    firmwareInfo = "v\(s.trimmingCharacters(in: .whitespacesAndNewlines))"
-                } else if data.count >= 2 {
-                    let v = (Int(data[0]) << 8) | Int(data[1])
-                    firmwareInfo = String(format: "v%.2f", Double(v) / 100.0)
-                }
-            case 0x0A:
-                if let first = data.first {
-                    batteryInfo = first <= 4 ? "电量 \(first)/4 格" : "电量 \(first)%"
-                }
-            case 0x0D:
-                if data.count >= 6 {
-                    btAddress = data.prefix(6).reversed().map { String(format: "%02X", $0) }.joined(separator: ":")
-                }
-            case 0x0C:
-                if data.count >= 2 {
-                    let v = (Int(data[0]) << 8) | Int(data[1])
-                    hardwareInfo = String(format: "硬件 v%.2f", Double(v) / 100.0)
-                }
-            default: break
-            }
-        }
-        log("✅ 设备信息读取结束")
     }
 
     // MARK: - 打印入口
@@ -241,8 +150,6 @@ final class NiimbotPrinter: NSObject, ObservableObject {
         isPrinting = true
         defer { isPrinting = false }
         do {
-            // 等待设备信息/序列号查询结束，避免与打印命令应答串台
-            await infoTask?.value
             // 清理上次残留的帧与等待者，避免旧应答串台导致下一次打印卡死
             notifyBuf.removeAll()
             for w in waiters { w.timeoutTask?.cancel(); w.cont.resume(throwing: PrinterError.timeout) }
@@ -487,7 +394,6 @@ extension NiimbotPrinter: CBCentralManagerDelegate {
             self.state = "发现服务…"
             if let d = self.discovered.first(where: { $0.peripheral.identifier == peripheral.identifier }) {
                 self.connectedName = d.name
-                self.serialNumber = d.serialHint
             } else {
                 self.connectedName = peripheral.name ?? "精臣打印机"
             }
@@ -508,12 +414,6 @@ extension NiimbotPrinter: CBCentralManagerDelegate {
             self.didConnectPacket = false
             self.didB1Handshake = false
             self.notifyBuf.removeAll()
-            self.serialNumber = ""
-            self.modelInfo = ""
-            self.firmwareInfo = ""
-            self.hardwareInfo = ""
-            self.batteryInfo = ""
-            self.btAddress = ""
             self.log("🔌 连接断开")
         }
     }
@@ -537,8 +437,6 @@ extension NiimbotPrinter: CBPeripheralDelegate {
                 peripheral.setNotifyValue(true, for: c)
                 self.state = "已连接 ✓"
                 self.log("✅ 数据通道就绪: \(c.uuid.uuidString)")
-                // 主动读取序列号等设备信息（0x40 0x0B -> 0x4B）
-                self.startDeviceInfoRead()
             }
         }
     }
